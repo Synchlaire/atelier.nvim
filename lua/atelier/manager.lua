@@ -84,9 +84,22 @@ local function operation_blocked(state)
   return true
 end
 
+local function emit_progress(kind, status, completed, total, message)
+  local pct = total > 0 and math.floor((completed / total) * 100) or 100
+  pcall(vim.api.nvim_echo, { { message } }, false, {
+    id = 'atelier.manager',
+    kind = 'progress',
+    source = 'atelier',
+    title = 'atelier ' .. kind,
+    status = status,
+    percent = pct,
+  })
+end
+
 local function begin_operation(state, kind, total)
   state.operation = { kind = kind, completed = 0, total = total, failed = 0 }
   state.ui.message = ('%s started · 0/%d complete.'):format(kind, total)
+  emit_progress(kind, 'running', 0, total, state.ui.message)
   state.bus:emit('state_changed')
 end
 
@@ -94,6 +107,9 @@ local function complete_job(state, ok)
   if not state.operation then return end
   state.operation.completed = state.operation.completed + 1
   if not ok then state.operation.failed = state.operation.failed + 1 end
+  local op = state.operation
+  emit_progress(op.kind, 'running', op.completed, op.total,
+    ('%s %d/%d'):format(op.kind, op.completed, op.total))
   state.bus:emit('state_changed')
 end
 
@@ -104,6 +120,7 @@ local function finish_operation(state, event)
   local failure_summary = ''
   if op.failed > 0 then failure_summary = (' · %d failed'):format(op.failed) end
   state.ui.message = ('%s finished · %d ready%s.'):format(op.kind, succeeded, failure_summary)
+  emit_progress(op.kind, op.failed > 0 and 'failed' or 'success', op.total, op.total, state.ui.message)
   state.operation = nil
   state.bus:emit(event, { succeeded = succeeded, failed = op.failed, total = op.total })
   state.bus:emit('state_changed')

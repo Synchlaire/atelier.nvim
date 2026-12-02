@@ -1,32 +1,14 @@
 -- Highlight groups for the picker.
 --
--- Wing OS vocabulary: monochrome hierarchy carried by opacity and weight,
--- color reserved for semantic feedback (status, current). Two-tier fallback
--- chain: prefer semantic float groups (FloatTitle, FloatBorder, NormalFloat)
--- that modern colorschemes define; fall back to long-standing generic groups
--- for older schemes.
+-- Wing OS vocabulary: monochrome hierarchy carried by weight and underline,
+-- color reserved for semantic feedback (status, current, preview). Every group
+-- extracts foreground only (no background) so colorschemes that paint `bg` on
+-- Function, WinSeparator, or CursorLine never turn the workshop into a stack
+-- of colored bars — and transparent setups stay seamless.
 --
 -- All groups use `default = true` so user overrides (`nvim_set_hl`) win.
 --
 local M = {}
-
----@param name string
----@return boolean
-local function has(name)
-  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = true })
-  if not ok or not hl then return false end
-  return next(hl) ~= nil
-end
-
----Pick the first group in `candidates` that actually exists, else the last.
----@param candidates string[]
----@return string
-local function prefer(candidates)
-  for _, name in ipairs(candidates) do
-    if has(name) then return name end
-  end
-  return candidates[#candidates]
-end
 
 ---@param hex integer
 ---@return number
@@ -58,19 +40,31 @@ local function surface_bg()
   return vim.o.background == 'light' and 0xffffff or 0x000000
 end
 
+---@param name string
+---@param fallback integer|nil
+---@return integer|nil
+local function fg_of(name, fallback)
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
+  if ok and hl and hl.fg then return hl.fg end
+  return fallback
+end
+
 ---First candidate whose foreground reads on the picker surface (contrast
---->= 4.5), taken from the active colorscheme; otherwise plain float text.
----Metadata that fails this is indistinguishable from the background, so it
----falls back to the readable base instead of staying dim.
+--->= 4.5); otherwise the first defined foreground, else fallback.
 ---@param candidates string[]
----@return string
-local function readable(candidates)
+---@param fallback integer|nil
+---@return integer|nil
+local function readable_fg(candidates, fallback)
   local bg = surface_bg()
+  local first_fg
   for _, name in ipairs(candidates) do
-    local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })
-    if ok and hl and hl.fg and contrast(hl.fg, bg) >= 4.5 then return name end
+    local fg = fg_of(name)
+    if fg then
+      first_fg = first_fg or fg
+      if contrast(fg, bg) >= 4.5 then return fg end
+    end
   end
-  return 'NormalFloat'
+  return first_fg or fallback
 end
 
 local GROUP = 'AtelierHighlights'
@@ -87,34 +81,46 @@ function M.setup()
 end
 
 function M.define()
-  local subtle = readable({ 'Comment', 'NonText', 'LineNr' })
+  local normal = fg_of('NormalFloat', fg_of('Normal'))
+  local muted = readable_fg({ 'Comment', 'NonText', 'LineNr' }, normal)
+  local accent = fg_of('DiagnosticOk', fg_of('String', normal))
+  local info = fg_of('DiagnosticInfo', accent)
+  local warn = fg_of('DiagnosticWarn', info)
+  local err = fg_of('DiagnosticError', normal)
+
   local groups = {
-    AtelierNormal       = { link = 'NormalFloat' },
-    AtelierBorder       = { link = 'FloatBorder' },
-    AtelierTitle        = { link = prefer({ 'FloatTitle', 'Title' }) },
-    AtelierSubtle       = { link = subtle },
-    AtelierDivider      = { link = prefer({ 'WinSeparator', 'LineNr' }) },
-    AtelierSpecHeader   = { link = prefer({ 'Function', 'Identifier' }) },
-    AtelierTheme        = { link = 'Normal' },
-    AtelierThemeBg      = { link = subtle },
-    AtelierCurrent      = { link = prefer({ 'DiagnosticOk', 'String' }) },
-    AtelierPreview      = { link = prefer({ 'DiagnosticInfo', 'Special' }) },
-    AtelierGlyph        = { link = prefer({ 'Delimiter', 'Special' }) },
-    AtelierKey          = { link = readable({ 'Special', 'Title', 'Function' }) },
-    AtelierStatusOk     = { link = 'DiagnosticOk' },
-    AtelierStatusBusy   = { link = prefer({ 'DiagnosticWarn', 'DiagnosticInfo' }) },
-    AtelierStatusErr    = { link = 'DiagnosticError' },
-    AtelierStatusMissing = { link = subtle },
-    AtelierFilterPrompt = { link = prefer({ 'Operator', 'Special' }) },
-    AtelierFilterCursor = { link = prefer({ 'Cursor', 'IncSearch' }) },
-    AtelierCursorLine   = { link = 'CursorLine' },
-    -- Control strip. Selection inverts; the preview draft also underlines
-    -- and carries its own glyph, so state never relies on colour alone.
-    AtelierControl      = { link = 'AtelierTheme' },
-    AtelierControlActive = { reverse = true },
-    -- Reverse (never a hard-coded colour) keeps the same contrast as the
-    -- applied button on any colorscheme.
-    AtelierControlDraft = { reverse = true, underline = true, bold = true },
+    AtelierNormal        = { fg = normal },
+    AtelierBorder        = { fg = muted },
+    AtelierTitle         = { fg = normal, bold = true },
+    AtelierSubtle        = { fg = muted },
+    AtelierDivider       = { fg = muted },
+    AtelierSpecHeader    = { fg = normal, bold = true },
+    AtelierTheme         = { fg = normal },
+    AtelierThemeBg       = { fg = muted },
+    AtelierCurrent       = { fg = accent, bold = true },
+    AtelierPreview       = { fg = info },
+    AtelierGlyph         = { fg = muted },
+    AtelierKey           = { fg = normal },
+    AtelierStatusOk      = { fg = accent },
+    AtelierStatusBusy    = { fg = warn },
+    AtelierStatusErr     = { fg = err },
+    AtelierStatusMissing = { fg = muted },
+    AtelierFilterPrompt  = { fg = normal },
+    AtelierFilterCursor  = { fg = normal, bold = true },
+    -- Underline marks the active row without painting a solid bar.
+    AtelierCursorLine    = { underline = true, sp = muted },
+    -- Control strip. Active and preview states use weight + underline instead
+    -- of reverse blocks so every theme stays calm and legible.
+    AtelierControl       = { fg = normal },
+    AtelierControlActive = { fg = normal, bold = true, underline = true },
+    AtelierControlDraft  = { fg = info, bold = true, underline = true },
+    -- Inline palette swatches (foreground-only samples of the active scheme).
+    AtelierSwatch1       = { fg = fg_of('Function', normal) },
+    AtelierSwatch2       = { fg = fg_of('String', normal) },
+    AtelierSwatch3       = { fg = fg_of('Keyword', normal) },
+    AtelierSwatch4       = { fg = fg_of('Type', normal) },
+    AtelierSwatch5       = { fg = accent },
+    AtelierSwatch6       = { fg = err },
   }
 
   for name, def in pairs(groups) do

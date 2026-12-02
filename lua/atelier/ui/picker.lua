@@ -114,6 +114,7 @@ function M.render(state, width, height, hovered, opts)
       { '  b        preview light / dark pair', 'AtelierSubtle' },
       { '  /        filter this bench', 'AtelierSubtle' },
       { '  h/l      fold / unfold collection', 'AtelierSubtle' },
+      { '  gg/G     first / last item  ·  {/} prev / next collection', 'AtelierSubtle' },
       { '  I/U      install missing / update installed', 'AtelierSubtle' },
       { '  C        archive unused themes', 'AtelierSubtle' },
       { '  zM/zR    fold / unfold everything', 'AtelierSubtle' },
@@ -166,9 +167,25 @@ function M.render(state, width, height, hovered, opts)
   else
     count_text = (' %s %d themes'):format(icons.sep, total_variants)
   end
-  push('  ' .. title .. count_text, { kind = 'header' })
-  hl('AtelierTitle', #lines, 2, 2 + #title)
-  hl('AtelierSubtle', #lines, 2 + #title, -1)
+  local left_header = '  ' .. title .. count_text
+  local swatch_glyph = (icons == Icons.ascii) and '#' or '■'
+  local swatch_count = 6
+  local swatch_str = table.concat({ swatch_glyph, swatch_glyph, swatch_glyph, swatch_glyph, swatch_glyph, swatch_glyph }, ' ')
+  local swatch_pad = width - vim.fn.strdisplaywidth(left_header) - vim.fn.strdisplaywidth(swatch_str) - 2
+  if swatch_pad >= 2 then
+    push(left_header .. string.rep(' ', swatch_pad) .. swatch_str, { kind = 'header' })
+    hl('AtelierTitle', #lines, 2, 2 + #title)
+    hl('AtelierSubtle', #lines, 2 + #title, #left_header)
+    local col = #left_header + swatch_pad
+    for i = 1, swatch_count do
+      hl('AtelierSwatch' .. i, #lines, col, col + #swatch_glyph)
+      col = col + #swatch_glyph + 1
+    end
+  else
+    push(left_header, { kind = 'header' })
+    hl('AtelierTitle', #lines, 2, 2 + #title)
+    hl('AtelierSubtle', #lines, 2 + #title, -1)
+  end
 
   -- Control strip. Interactive (Volt) strips reserve blank lines that Volt
   -- draws over; otherwise the model is written as plain text.

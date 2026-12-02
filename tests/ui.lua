@@ -1,12 +1,9 @@
 -- UI control strip tests. Run from the repo root:
 --   nvim --headless -u NONE -l tests/ui.lua
--- Real Volt drawing is exercised when a checkout is found via
--- $ATELIER_VOLT_PATH (directory containing lua/volt) or any `volt` on the
--- runtimepath; otherwise those tests are skipped with a notice.
 local root = vim.fn.getcwd()
 vim.opt.runtimepath:prepend(root)
 
-local passed, skipped = 0, 0
+local passed = 0
 
 local function test(name, fn)
   local ok, err = pcall(fn)
@@ -18,24 +15,6 @@ local function eq(actual, expected)
   assert(vim.deep_equal(actual, expected),
     ('expected %s, got %s'):format(vim.inspect(expected), vim.inspect(actual)))
 end
-
-local function has_volt()
-  return #vim.api.nvim_get_runtime_file('lua/volt/init.lua', false) > 0
-end
-
-local volt_path = vim.env.ATELIER_VOLT_PATH
-if volt_path and volt_path ~= '' then vim.opt.runtimepath:append(volt_path) end
--- Phase 1 must run without Volt: hide it until the Volt tests start.
-local volt_rtp = vim.deepcopy(vim.o.runtimepath)
-local function hide_volt()
-  local keep = {}
-  for _, p in ipairs(vim.opt.runtimepath:get()) do
-    if not vim.uv.fs_stat(vim.fs.joinpath(p, 'lua', 'volt', 'init.lua')) then keep[#keep + 1] = p end
-  end
-  vim.opt.runtimepath = keep
-  package.loaded['volt'] = nil
-end
-local function show_volt() vim.o.runtimepath = volt_rtp end
 
 local data_dir = vim.fn.tempname() -- isolated; never the user's stdpath
 
@@ -107,22 +86,7 @@ end
 
 local mouse_before = vim.o.mouse
 
-hide_volt()
-
-test('without volt the strip is plain text with a visible hint', function()
-  local state = new_state()
-  local w = open(state)
-  assert(not w.volt)
-  local text = table.concat(vim.api.nvim_buf_get_lines(w.buf, 0, -1, false), '\n')
-  assert(text:find('Light', 1, true) and text:find('Auto', 1, true), text)
-  assert(text:find('nvzone/volt', 1, true), 'missing actionable hint')
-  assert(w.rows[2].kind == 'control')
-  assert(package.loaded['volt'] == nil)
-  w:close()
-  eq(atelier_floats(), 0)
-end)
-
-test('highlights rebuild after ColorScheme and keep user overrides', function()
+test('highlights rebuild after ColorScheme, stay flat (no bg), and keep user overrides', function()
   local H = require('atelier.ui.highlights')
   vim.api.nvim_set_hl(0, 'AtelierControl', { fg = '#ff0000' })
   H.setup()
@@ -131,38 +95,33 @@ test('highlights rebuild after ColorScheme and keep user overrides', function()
   eq(n, 1)
   eq(vim.api.nvim_get_hl(0, { name = 'AtelierControl' }).fg, 0xff0000)
   vim.cmd.colorscheme('default')
-  local hl = vim.api.nvim_get_hl(0, { name = 'AtelierControlActive' })
-  assert(hl.reverse, 'AtelierControlActive not rebuilt')
-  assert(next(vim.api.nvim_get_hl(0, { name = 'AtelierSpecHeader', link = true })) ~= nil)
+  local active = vim.api.nvim_get_hl(0, { name = 'AtelierControlActive' })
+  assert(active.bold and active.underline and not active.bg, 'AtelierControlActive not rebuilt flat')
+  local cl = vim.api.nvim_get_hl(0, { name = 'AtelierCursorLine' })
+  assert(cl.underline and not cl.bg, 'AtelierCursorLine should underline without bg')
+  local header = vim.api.nvim_get_hl(0, { name = 'AtelierSpecHeader' })
+  assert(header.bold and not header.bg, 'AtelierSpecHeader should be bold without bg')
   vim.api.nvim_set_hl(0, 'AtelierControl', {})
   H.define()
 end)
 
-show_volt()
-
-if not has_volt() then
-  skipped = 1
-  print('atelier ui: volt not found (set ATELIER_VOLT_PATH); skipping Volt drawing tests')
-else
-  test('volt draws the strip over reserved lines without global side effects', function()
-    local state = new_state()
-    local w = open(state)
-    assert(w.volt)
-    local marks = strip_marks(w)
-    local l2, l3, l4 = marks_text(marks[2]), marks_text(marks[3]), marks_text(marks[4])
-    for _, label in ipairs({ 'Light', 'Dark', 'Auto' }) do assert(l2:find(label, 1, true), l2) end
-    assert(l3:find('applied auto', 1, true) and l3:find('bg ' .. vim.o.background, 1, true), l3)
-    assert(l4:find('Install', 1, true) and l4:find('Update', 1, true), l4)
-    eq(w.rows[2].kind, 'control')
-    eq(w.rows[5].kind, 'rule')
-    eq(vim.api.nvim_buf_get_lines(w.buf, 1, 4, false), { '', '', '' })
-    -- no Volt event layer, no mouse option changes
-    eq(vim.o.mouse, mouse_before)
-    assert(package.loaded['volt.events'] == nil, 'volt.events loaded')
-    assert(vim.g.extmarks_events == nil and vim.g.nvmark_hovered == nil)
-    w:close()
-    assert(require('volt.state')[w.buf] == nil)
-  end)
+test('native strip draws over reserved lines without volt or global side effects', function()
+  local state = new_state()
+  local w = open(state)
+  assert(w.volt)
+  assert(package.loaded['volt'] == nil, 'should not load external volt')
+  local marks = strip_marks(w)
+  local l2, l3, l4 = marks_text(marks[2]), marks_text(marks[3]), marks_text(marks[4])
+  for _, label in ipairs({ 'Light', 'Dark', 'Auto' }) do assert(l2:find(label, 1, true), l2) end
+  assert(l3:find('applied auto', 1, true) and l3:find('bg ' .. vim.o.background, 1, true), l3)
+  assert(l4:find('Install', 1, true) and l4:find('Update', 1, true), l4)
+  eq(w.rows[2].kind, 'control')
+  eq(w.rows[5].kind, 'rule')
+  eq(vim.api.nvim_buf_get_lines(w.buf, 1, 4, false), { '', '', '' })
+  eq(vim.o.mouse, mouse_before)
+  w:close()
+  eq(require('atelier.ui.volt').clickables(w.buf), nil)
+end)
 
   test('applied vs preview draft and effective background are distinct', function()
     local state = new_state()
@@ -192,7 +151,7 @@ else
     w.on_mode = function(mode) got = mode; return true end
     local click = vim.fn.maparg('<LeftMouse>', 'n', false, true)
     assert(type(click.callback) == 'function', 'no buffer-local mouse map')
-    local items = require('volt.state')[w.buf].clickables[2]
+    local items = require('atelier.ui.volt').clickables(w.buf)[2]
     local target
     for _, it in ipairs(items) do
       if it.actions and it.col_end - it.col_start >= 4 then target = target or {} ; target[#target + 1] = it end
@@ -350,7 +309,25 @@ else
     eq(atelier_floats(), 0)
     eq(resize_listeners(), 0)
   end)
-end
+
+  test('edge and spec navigation land on selectable rows', function()
+    local state = new_state()
+    local w = open(state)
+    w:move_to_edge(false)
+    local last = w:current_row()
+    assert(last and (last.kind == 'theme' or last.kind == 'spec_header'))
+    w:move_to_edge(true)
+    local first = w:current_row()
+    eq(first.kind, 'spec_header')
+    eq(first.spec_name, 'alpha')
+    w:move_spec(1)
+    local next_spec = w:current_row()
+    eq(next_spec.kind, 'spec_header')
+    eq(next_spec.spec_name, 'beta')
+    w:move_spec(-1)
+    eq(w:current_row().spec_name, 'alpha')
+    w:close()
+  end)
 
 vim.fn.delete(data_dir, 'rf')
-print(('atelier ui: %d tests passed%s'):format(passed, skipped > 0 and ' (volt tests skipped)' or ''))
+print(('atelier ui: %d tests passed'):format(passed))

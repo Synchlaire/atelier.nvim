@@ -70,6 +70,10 @@ function M.attach(window, preview)
   map('k', function() window:move_by(-1) end, 'atelier: prev selectable')
   map('<Down>', function() window:move_by(1) end, 'atelier: next selectable')
   map('<Up>', function() window:move_by(-1) end, 'atelier: prev selectable')
+  map('gg', function() window:move_to_edge(true) end, 'atelier: first selectable')
+  map('G', function() window:move_to_edge(false) end, 'atelier: last selectable')
+  map('}', function() window:move_spec(1) end, 'atelier: next collection')
+  map('{', function() window:move_spec(-1) end, 'atelier: prev collection')
   -- h folds the current spec, l unfolds it. Works from either the spec
   -- header row or any variant row inside the group.
   local function fold_at_cursor(expanded)

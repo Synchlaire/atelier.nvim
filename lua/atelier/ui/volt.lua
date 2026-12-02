@@ -1,22 +1,19 @@
--- Volt-backed control strip (Light / Dark / Auto + workshop actions).
+-- Native extmark-backed control strip (Light / Dark / Auto + workshop actions).
 --
 -- Two halves:
 --   * `M.model(state, width, opts)` is a pure description of the strip as
---     rows of `{ text, group, action }` segments. Without Volt the picker
---     renders it as plain buffer text.
---   * `M.attach/draw/detach` draw the same model with Volt's gen_data/redraw
---     as virtual text over blank buffer lines and dispatch mouse clicks
---     through a buffer-local `<LeftMouse>` map. Volt.events (global
---     vim.on_key, mouse options) and Volt.run are never touched.
---
--- `require('volt')` happens only in `M.load()`, called when the picker opens.
+--     rows of `{ text, group, action }` segments.
+--   * `M.attach/draw/detach` paint the same model directly with Neovim
+--     extmarks (`virt_text_pos = 'overlay'`) over reserved blank lines and
+--     dispatch mouse clicks via a buffer-local `<LeftMouse>` map. Zero
+--     external plugin dependencies, zero global `vim.on_key` or `mouse` side
+--     effects.
 --
 local Icons = require('atelier.ui.icons')
 
 local M = {}
 
 M.NS = vim.api.nvim_create_namespace('atelier.volt')
-M.MISSING_HINT = '  Clickable controls need nvzone/volt (add it as a dependency).'
 
 local MODES = {
   { 'light', 'Light' },
@@ -33,17 +30,19 @@ local OPS = {
 
 local VALID = { light = true, dark = true, auto = true }
 
----@return table|nil volt  nil when nvzone/volt is not installed.
-function M.load()
-  local ok, volt = pcall(require, 'volt')
-  if ok and type(volt) == 'table' and volt.gen_data and volt.redraw then return volt end
-  return nil
+---@type table<integer, table<integer, { col_start: integer, col_end: integer, actions: fun() }[]>>
+local click_state = {}
+
+---Return clickable regions indexed by 1-based line number for `buf`.
+---@param buf integer
+---@return table<integer, { col_start: integer, col_end: integer, actions: fun() }[]>|nil
+function M.clickables(buf)
+  return click_state[buf]
 end
 
----@param available boolean
 ---@return integer
-function M.row_count(available)
-  return available and 3 or 4
+function M.row_count()
+  return 3
 end
 
 ---@param state atelier.State
@@ -195,9 +194,6 @@ function M.model(state, width, opts)
     rows[3] = clip(r3, width)
   end
 
-  if not opts.interactive then
-    rows[4] = clip({ { M.MISSING_HINT, 'AtelierStatusBusy' } }, width)
-  end
   return rows
 end
 
@@ -209,25 +205,6 @@ local function run_action(win, action)
   elseif action.kind == 'key' then
     win:invoke_key(action.key)
   end
-end
-
----Volt section lines. Fresh tables on every call: Volt mutates them.
-local function volt_lines(win)
-  local model = M.model(win.state, win.width, { interactive = true })
-  local out = {}
-  for _, row in ipairs(model) do
-    local line = {}
-    for _, seg in ipairs(row) do
-      local mark = { seg[1], seg[2] }
-      if seg[3] then
-        local action = seg[3]
-        mark[3] = function() run_action(win, action) end
-      end
-      line[#line + 1] = mark
-    end
-    out[#out + 1] = line
-  end
-  return out
 end
 
 local function find_click(clickables, col)
@@ -250,8 +227,8 @@ local function map_mouse(win)
       return
     end
     local lnum, col = pos.line, pos.wincol - 1
-    local vstate = require('volt.state')[buf]
-    local item = vstate and find_click(vstate.clickables[lnum], col)
+    local by_line = click_state[buf]
+    local item = by_line and find_click(by_line[lnum], col)
     if item and type(item.actions) == 'function' then
       local ok, err = pcall(item.actions)
       if not ok then
@@ -274,11 +251,9 @@ local function map_mouse(win)
 end
 
 ---@param win table atelier.Window
----@param volt table
-function M.attach(win, volt)
-  local section = { name = 'controls', lines = function() return volt_lines(win) end }
-  volt.gen_data({ { buf = win.buf, layout = { section }, xpad = 0, ns = M.NS } })
-  win._volt = { mod = volt, section = section }
+function M.attach(win)
+  click_state[win.buf] = {}
+  win._controls = true
   map_mouse(win)
 end
 
@@ -286,27 +261,49 @@ end
 ---@param win table
 ---@param view atelier.PickerView
 function M.draw(win, view)
-  local v = win._volt
-  if not v or not vim.api.nvim_buf_is_valid(win.buf) then return end
-  if view.controls then
-    v.section.row = view.controls.first - 1
-    v.mod.redraw(win.buf, 'controls')
-  else
-    pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
-    local vs = require('volt.state')[win.buf]
-    if vs then vs.clickables, vs.hoverables = {}, {} end
+  if not win._controls or not vim.api.nvim_buf_is_valid(win.buf) then return end
+  pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
+  local by_line = {}
+  click_state[win.buf] = by_line
+  if not view.controls then return end
+
+  local rows = M.model(win.state, win.width, { interactive = true })
+  local first = view.controls.first
+  for i, row in ipairs(rows) do
+    local lnum = first + i - 1
+    local virt_text = {}
+    local line_clicks = {}
+    local col = 0
+    for _, seg in ipairs(row) do
+      local text, group, action = seg[1], seg[2], seg[3]
+      local w = vim.fn.strdisplaywidth(text)
+      virt_text[#virt_text + 1] = { text, group }
+      if action then
+        local act = action
+        line_clicks[#line_clicks + 1] = {
+          col_start = col,
+          col_end = col + w,
+          actions = function() run_action(win, act) end,
+        }
+      end
+      col = col + w
+    end
+    if #line_clicks > 0 then by_line[lnum] = line_clicks end
+    pcall(vim.api.nvim_buf_set_extmark, win.buf, M.NS, lnum - 1, 0, {
+      virt_text = virt_text,
+      virt_text_pos = 'overlay',
+    })
   end
 end
 
 ---@param win table
 function M.detach(win)
-  if not win._volt then return end
-  local ok, vs = pcall(require, 'volt.state')
-  if ok then vs[win.buf] = nil end
+  if not win._controls then return end
+  click_state[win.buf] = nil
   if vim.api.nvim_buf_is_valid(win.buf) then
     pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
   end
-  win._volt = nil
+  win._controls = nil
 end
 
 return M

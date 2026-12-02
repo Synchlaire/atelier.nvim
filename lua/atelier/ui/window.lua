@@ -69,9 +69,7 @@ function M.open(state)
     current = nil
   end
 
-  -- Volt is required lazily, only when a picker opens.
-  local volt = Controls.load()
-  local control_rows = Controls.row_count(volt ~= nil)
+  local control_rows = Controls.row_count()
   local width, height, row, col = layout(state, control_rows)
 
   local buf = vim.api.nvim_create_buf(false, true)
@@ -79,6 +77,7 @@ function M.open(state)
   vim.api.nvim_set_option_value('buftype', 'nofile', { buf = buf })
   vim.api.nvim_set_option_value('filetype', 'atelier', { buf = buf })
 
+  local border = (vim.o.winborder and vim.o.winborder ~= '') and vim.o.winborder or 'single'
   local win_ok, win = pcall(vim.api.nvim_open_win, buf, true, {
     relative = 'editor',
     width = width,
@@ -86,7 +85,7 @@ function M.open(state)
     row = row,
     col = col,
     style = 'minimal',
-    border = 'single',
+    border = border,
     title = ' ATELIER · WORKSHOP ',
     title_pos = 'center',
   })
@@ -114,16 +113,16 @@ function M.open(state)
     on_close = nil,
     on_cursor = nil,
     on_mode = nil,
-    volt = volt ~= nil,
+    volt = true,
     control_rows = control_rows,
     _closed = false,
   }, Window)
   current = self
 
-  -- Anything below can raise (Volt attach, autocmds). Never leave a
+  -- Anything below can raise (control attach, autocmds). Never leave a
   -- half-built float behind: tear it down and surface a clear error.
   local ok, err = pcall(function()
-    if volt then Controls.attach(self, volt) end
+    Controls.attach(self)
 
     self._group = vim.api.nvim_create_augroup('atelier.window.' .. buf, { clear = true })
     vim.api.nvim_create_autocmd('VimResized', {
@@ -330,6 +329,40 @@ function Window:move_by(delta)
   local i = lnum + delta
   while i >= 1 and i <= n do
     if selectable(self.rows[i]) then
+      pcall(vim.api.nvim_win_set_cursor, self.win, { i, 2 })
+      return
+    end
+    i = i + delta
+  end
+end
+
+---Jump to the first (`first == true`) or last selectable row.
+---@param first boolean
+function Window:move_to_edge(first)
+  if not vim.api.nvim_win_is_valid(self.win) then return end
+  local n = #self.rows
+  local start_i = first and 1 or n
+  local stop_i = first and n or 1
+  local step = first and 1 or -1
+  for i = start_i, stop_i, step do
+    local row = self.rows[i]
+    if row and (row.kind == 'theme' or row.kind == 'spec_header') then
+      pcall(vim.api.nvim_win_set_cursor, self.win, { i, 2 })
+      return
+    end
+  end
+end
+
+---Jump to the next (`delta > 0`) or previous (`delta < 0`) spec header.
+---@param delta integer
+function Window:move_spec(delta)
+  if not vim.api.nvim_win_is_valid(self.win) then return end
+  local lnum = vim.api.nvim_win_get_cursor(self.win)[1]
+  local n = #self.rows
+  local i = lnum + delta
+  while i >= 1 and i <= n do
+    local row = self.rows[i]
+    if row and row.kind == 'spec_header' then
       pcall(vim.api.nvim_win_set_cursor, self.win, { i, 2 })
       return
     end
