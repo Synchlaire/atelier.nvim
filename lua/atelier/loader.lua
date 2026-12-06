@@ -3,7 +3,43 @@
 -- callers). It only runs before/colorscheme/after/on_load and reports
 -- success.
 --
+local uv = vim.uv or vim.loop
 local M = {}
+
+---Absolute directory where a remote or local spec lives. Built-ins return nil.
+---@param data_dir string
+---@param spec atelier.ThemeSpec
+---@return string|nil
+function M.dir_for(data_dir, spec)
+  if spec.builtin then return nil end
+  if spec.local_path then return spec.local_path end
+  return vim.fs.joinpath(data_dir, 'sites', spec.name)
+end
+
+---@param dir string|nil
+---@return boolean
+function M.dir_exists(dir)
+  if not dir then return false end
+  local stat = uv.fs_stat(dir)
+  return stat ~= nil and stat.type == 'directory'
+end
+
+---Idempotently prepend `dir` to runtimepath without copying the full rtp list.
+---@param dir string|nil
+function M.add_to_rtp(dir)
+  if not dir then return end
+  local rtp = ',' .. vim.o.runtimepath .. ','
+  if rtp:find(',' .. dir .. ',', 1, true) then return end
+  vim.opt.rtp:prepend(dir)
+end
+
+---@param spec atelier.ThemeSpec
+---@param theme string
+---@return boolean
+function M.allowed(spec, theme)
+  if spec.only and #spec.only > 0 and not vim.tbl_contains(spec.only, theme) then return false end
+  return not (spec.except and vim.tbl_contains(spec.except, theme))
+end
 
 ---Resolve the declared background for a (spec, variant) pair, or nil if the
 ---user did not declare one. Per-variant `backgrounds[variant]` wins over the
@@ -16,6 +52,75 @@ function M.declared_background(spec, variant)
     return spec.backgrounds[variant]
   end
   return spec.background
+end
+
+---@param spec atelier.ThemeSpec
+---@param mode 'dark'|'light'
+---@param preferred string|nil
+---@return string|nil
+function M.variant_for(spec, mode, preferred)
+  if preferred and M.allowed(spec, preferred) and M.declared_background(spec, preferred) == mode then
+    return preferred
+  end
+  -- Stable order matters when more than one variant declares the same mode.
+  local names = vim.tbl_keys(spec.backgrounds or {})
+  table.sort(names)
+  for _, name in ipairs(names) do
+    if M.allowed(spec, name) and spec.backgrounds[name] == mode then return name end
+  end
+  if spec.background == mode and M.allowed(spec, spec.name) then return spec.name end
+end
+
+---@param spec atelier.ThemeSpec
+---@return boolean
+function M.supports_auto(spec)
+  return spec.auto == true
+    or (M.variant_for(spec, 'dark') ~= nil and M.variant_for(spec, 'light') ~= nil)
+end
+
+---Resolve target variant, effective background, and normalized mode for a spec.
+---@param spec atelier.ThemeSpec
+---@param theme string|nil
+---@param mode 'auto'|'dark'|'light'
+---@param opts { strict_mode?: boolean, background?: 'dark'|'light'|nil, desktop_background?: 'dark'|'light'|nil }|nil
+---@return string|nil target, string|nil bg_or_err, 'auto'|'dark'|'light'|nil resolved_mode, string|nil choice
+function M.resolve(spec, theme, mode, opts)
+  opts = opts or {}
+  if mode ~= 'auto' and mode ~= 'dark' and mode ~= 'light' then
+    return nil, "mode must be 'auto', 'dark' or 'light'"
+  end
+  local choice = theme or spec.name
+  local declared = M.declared_background(spec, choice)
+  -- Picking a variant is an explicit choice, not a request to find some
+  -- other variant matching yesterday's mode. Mode controls are strict.
+  if not opts.strict_mode and mode ~= 'auto' and declared and not spec.auto then
+    mode = declared
+  end
+  if not M.allowed(spec, choice) then
+    return nil, 'variant excluded by theme configuration: ' .. choice
+  end
+  local fallback = opts.background
+  local effective = mode
+  if mode == 'auto' then
+    effective = M.supports_auto(spec) and opts.desktop_background or nil
+    effective = effective or fallback or declared or vim.o.background
+  end
+  if spec.auto then return choice, effective, mode, choice end
+  local can_pair = mode ~= 'auto' or M.supports_auto(spec)
+  local variant = can_pair and (declared or choice == spec.name) and M.variant_for(spec, effective, choice) or nil
+  if variant then return variant, effective, mode, choice end
+  if declared then
+    if mode ~= 'auto' and declared ~= effective then
+      return nil, spec.name .. ' does not declare a ' .. effective .. ' variant'
+    end
+    return choice, declared, mode, choice
+  end
+  -- Unknown capabilities never follow the host. Manual background changes
+  -- remain possible because the user explicitly requested them.
+  if mode == 'auto' and not M.supports_auto(spec) then
+    return choice, fallback or vim.o.background, mode, choice
+  end
+  return choice, effective, mode, choice
 end
 
 ---@param spec atelier.ThemeSpec

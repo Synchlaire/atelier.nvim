@@ -78,9 +78,42 @@ local function basename(source)
   return source:match('([^/]+)$') or source
 end
 
+---Derive the normalized spec name without allocating a spec table.
+---Returns nil for invalid raw entries.
+---@param raw string|table
+---@return string|nil
+function M.spec_name(raw)
+  local source, explicit
+  if type(raw) == 'string' then
+    source = raw
+  elseif type(raw) == 'table' then
+    source = raw[1]
+    if type(source) ~= 'string' then return nil end
+    if type(raw.name) == 'string' and raw.name ~= '' then
+      explicit = raw.name
+    end
+  else
+    return nil
+  end
+
+  if explicit then return explicit end
+
+  local base = basename(source):gsub('%.git$', '')
+  local stripped = base:gsub('%.nvim$', '')
+  if stripped == '' then stripped = base end
+
+  if (stripped == 'nvim' or stripped == 'vim') and source:find('/', 1, true) then
+    local owner = source:match('^([^/]+)/')
+    if owner and owner ~= '' then
+      return owner .. '-' .. stripped
+    end
+  end
+  return stripped
+end
+
 ---@param raw string|table
 ---@return atelier.ThemeSpec
-local function normalize_one(raw)
+function M.normalize_one(raw)
   local source
   local extra = {}
 
@@ -96,30 +129,7 @@ local function normalize_one(raw)
     error('[atelier] theme spec must be a string or table, got ' .. type(raw))
   end
 
-  -- Default name: basename minus .git/.nvim suffixes. An explicit `name`
-  -- on the spec table always wins. We also fall back to the owner segment
-  -- when the basename is meaningless on its own (e.g. `owner/nvim`), so
-  -- repos like `black-atom-industries/nvim` don't collapse to just `nvim`.
-  local name
-  if type(extra.name) == 'string' and extra.name ~= '' then
-    name = extra.name
-  else
-    local base = basename(source):gsub('%.git$', '')
-    local stripped = base:gsub('%.nvim$', '')
-    if stripped == '' then stripped = base end
-
-    if (stripped == 'nvim' or stripped == 'vim') and source:find('/', 1, true) then
-      -- basename is too generic; prefer "owner-base", e.g. "black-atom-industries-nvim"
-      local owner = source:match('^([^/]+)/')
-      if owner and owner ~= '' then
-        name = owner .. '-' .. stripped
-      else
-        name = stripped
-      end
-    else
-      name = stripped
-    end
-  end
+  local name = M.spec_name(raw)
 
   -- Validate background declarations early so a typo blows up at setup()
   -- rather than silently doing nothing at load time.
@@ -192,7 +202,7 @@ function M.normalize(user)
 
   local themes = {}
   for i, raw in ipairs(themes_raw) do
-    local ok, spec = pcall(normalize_one, raw)
+    local ok, spec = pcall(M.normalize_one, raw)
     if ok then
       themes[#themes + 1] = spec
     else

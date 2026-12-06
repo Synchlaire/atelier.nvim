@@ -1,4 +1,5 @@
--- Native extmark-backed control strip (Light / Dark / Auto + workshop actions).
+-- Native extmark-backed header strip (title + count on the left, clickable
+-- Light / Dark / Auto selector or live operation meter on the right).
 --
 -- Two halves:
 --   * `M.model(state, width, opts)` is a pure description of the strip as
@@ -17,15 +18,8 @@ M.NS = vim.api.nvim_create_namespace('atelier.volt')
 
 local MODES = {
   { 'light', 'Light' },
-  { 'dark', 'Dark ' },
-  { 'auto', 'Auto ' },
-}
-
-local OPS = {
-  { 'I', 'Install' },
-  { 'U', 'Update' },
-  { 'C', 'Clean' },
-  { '?', 'Actions' },
+  { 'dark', 'Dark' },
+  { 'auto', 'Auto' },
 }
 
 local VALID = { light = true, dark = true, auto = true }
@@ -42,7 +36,7 @@ end
 
 ---@return integer
 function M.row_count()
-  return 3
+  return 1
 end
 
 ---@param state atelier.State
@@ -56,28 +50,6 @@ function M.modes(state)
   local draft = state.ui and state.ui.previewed and state.ui.previewed.mode
   if not VALID[draft] then draft = nil end
   return applied, draft
-end
-
----Whether the theme in focus follows desktop light/dark. nil when unknown.
----@param state atelier.State
----@return boolean|nil
-local function supports_auto(state)
-  local active = (state.ui and state.ui.previewed) or state.current
-  local rt = active and active.spec_name and state.by_name and state.by_name[active.spec_name]
-  if not rt then return nil end
-  local ok, selection = pcall(require, 'atelier.selection')
-  if ok and type(selection.supports_auto) == 'function' then
-    local ok2, res = pcall(selection.supports_auto, rt.spec)
-    if ok2 then return res and true or false end
-  end
-  local spec = rt.spec
-  if spec.auto then return true end
-  local has_light, has_dark = false, false
-  for _, bg in pairs(spec.backgrounds or {}) do
-    if bg == 'light' then has_light = true end
-    if bg == 'dark' then has_dark = true end
-  end
-  return has_light and has_dark
 end
 
 ---Clip a row of segments to `width` display cells.
@@ -100,101 +72,111 @@ local function clip(row, width)
   return out
 end
 
-local function row_width(row)
+local function segs_width(segs)
   local w = 0
-  for _, seg in ipairs(row) do w = w + vim.fn.strdisplaywidth(seg[1]) end
+  for _, seg in ipairs(segs) do w = w + vim.fn.strdisplaywidth(seg[1]) end
   return w
 end
 
----@param state atelier.State
----@param width integer
----@param opts { interactive: boolean }|nil
----@return table[][] rows  each row is a list of { text, group, action|nil }
-function M.model(state, width, opts)
-  opts = opts or {}
-  local icons = Icons.active
-  local applied, draft = M.modes(state)
-  local rows = {}
-
-  -- Row 1: mode buttons. Applied is inverted; preview draft adds underline
-  -- and its own glyph so state never depends on colour alone.
-  local function mode_row(full)
-    local row = { { '  ', 'AtelierNormal' } }
-    for i, m in ipairs(MODES) do
-      local marker = ' '
-      local group = 'AtelierControl'
-      if m[1] == draft then
-        marker, group = icons.preview, 'AtelierControlDraft'
-      elseif m[1] == applied then
-        marker, group = icons.current, 'AtelierControlActive'
-      end
-      local label = full and m[2] or m[2]:sub(1, 1)
-      local text = full and ('[%s %s]'):format(marker, label) or ('[%s%s]'):format(marker, label)
-      if i > 1 then row[#row + 1] = { ' ', 'AtelierNormal' } end
-      row[#row + 1] = { text, group, { kind = 'mode', mode = m[1] } }
-    end
-    return row
-  end
-  local r1 = mode_row(true)
-  if row_width(r1) > width then r1 = mode_row(false) end
-  rows[1] = clip(r1, width)
-
-  -- Row 2: applied vs preview draft vs effective background (+ capability).
-  local bg = vim.o.background
-  local fixed = supports_auto(state) == false
-  local function status_row(full)
-    local row = { { '  ', 'AtelierNormal' } }
-    local function add(t, g) row[#row + 1] = { t, g or 'AtelierSubtle' } end
-    if full then
-      add('applied '); add(applied, 'AtelierCurrent')
-      add(' ' .. icons.sep .. ' preview ')
-      if draft then add(draft, 'AtelierPreview') else add('-') end
-      add(' ' .. icons.sep .. ' bg '); add(bg, 'AtelierTheme')
+local function build_left(state, opts, include_count)
+  local segs = {
+    { '  ', 'AtelierNormal' },
+    { 'ATELIER', 'AtelierTitle' },
+  }
+  if include_count and opts.total_variants ~= nil then
+    local filter = state.ui and state.ui.filter or ''
+    local count
+    if filter ~= '' and opts.visible_variants ~= nil then
+      count = ('  %d/%d'):format(opts.visible_variants, opts.total_variants)
     else
-      add(applied, 'AtelierCurrent')
-      if draft then add(' > '); add(draft, 'AtelierPreview') end
-      add(' ' .. icons.sep .. ' bg ' .. bg, 'AtelierTheme')
+      count = ('  %d'):format(opts.total_variants)
     end
-    if fixed then add(' ' .. icons.sep .. ' fixed', 'AtelierStatusBusy') end
-    return row
+    segs[#segs + 1] = { count, 'AtelierSubtle' }
   end
-  local r2 = status_row(true)
-  if row_width(r2) > width then r2 = status_row(false) end
-  rows[2] = clip(r2, width)
+  return segs
+end
 
-  -- Row 3: operations (or progress while one is running).
-  local op = state.operation
-  if op then
-    local ascii = Icons.active == Icons.ascii
+local function build_operation_right(op, compact)
+  local ascii = Icons.active == Icons.ascii
+  local segs = {}
+  local label = ('%s %d/%d'):format((op.kind or 'busy'):upper(), op.completed or 0, op.total or 0)
+  segs[#segs + 1] = { label, 'AtelierStatusBusy' }
+  if not compact then
     local total = math.max(op.total or 0, 1)
     local filled = math.floor(10 * (op.completed or 0) / total)
     local meter = string.rep(ascii and '#' or '█', filled)
       .. string.rep(ascii and '.' or '░', 10 - filled)
-    local text = ('  %s %d/%d'):format((op.kind or 'busy'):upper(), op.completed or 0, op.total or 0)
-    local row = {
-      { text, 'AtelierStatusBusy' },
-      { ' ' .. meter, 'AtelierStatusBusy' },
-    }
-    if (op.failed or 0) > 0 then
-      row[#row + 1] = { (' %d failed'):format(op.failed), 'AtelierStatusErr' }
+    segs[#segs + 1] = { '  ' .. meter, 'AtelierStatusBusy' }
+  end
+  if (op.failed or 0) > 0 then
+    segs[#segs + 1] = { ('  %d failed'):format(op.failed), 'AtelierStatusErr' }
+  end
+  segs[#segs + 1] = { '  ', 'AtelierNormal' }
+  return segs
+end
+
+local function build_modes_right(applied, draft, full)
+  local icons = Icons.active
+  local segs = {}
+  local gap = full and '  ' or ' '
+  for i, m in ipairs(MODES) do
+    if i > 1 then segs[#segs + 1] = { gap, 'AtelierNormal' } end
+    local label = full and m[2] or m[2]:sub(1, 1)
+    local text = label
+    local group = 'AtelierControl'
+    if m[1] == draft then
+      text = full and (icons.preview .. ' ' .. label) or (icons.preview .. label)
+      group = 'AtelierControlDraft'
+    elseif m[1] == applied then
+      text = full and (icons.current .. ' ' .. label) or (icons.current .. label)
+      group = 'AtelierControlActive'
     end
-    rows[3] = clip(row, width)
+    segs[#segs + 1] = { text, group, { kind = 'mode', mode = m[1] } }
+  end
+  segs[#segs + 1] = { '  ', 'AtelierNormal' }
+  return segs
+end
+
+local function join_row(left, right, width)
+  local pad = width - segs_width(left) - segs_width(right)
+  local row = {}
+  for _, s in ipairs(left) do row[#row + 1] = s end
+  if pad > 0 then row[#row + 1] = { string.rep(' ', pad), 'AtelierNormal' } end
+  for _, s in ipairs(right) do row[#row + 1] = s end
+  return clip(row, width)
+end
+
+---@param state atelier.State
+---@param width integer
+---@param opts { interactive?: boolean, total_variants?: integer, visible_variants?: integer }|nil
+---@return table[][] rows  each row is a list of { text, group, action|nil }
+function M.model(state, width, opts)
+  opts = opts or {}
+  width = width or 68
+  local applied, draft = M.modes(state)
+
+  local op = state.operation
+  local left = build_left(state, opts, true)
+  local right
+  if op then
+    right = build_operation_right(op, false)
+    if segs_width(left) + 2 + segs_width(right) > width then
+      right = build_operation_right(op, true)
+    end
+    if segs_width(left) + 2 + segs_width(right) > width then
+      left = build_left(state, opts, false)
+    end
   else
-    local function ops_row(full)
-      local row = { { '  ', 'AtelierNormal' } }
-      for i, o in ipairs(OPS) do
-        if i > 1 then row[#row + 1] = { ' ', 'AtelierNormal' } end
-        local text = full and ('[%s %s]'):format(o[1], o[2]) or ('[%s]'):format(o[1])
-        row[#row + 1] = { text, 'AtelierControl', { kind = 'key', key = o[1] } }
-      end
-      return row
+    right = build_modes_right(applied, draft, true)
+    if segs_width(left) + 2 + segs_width(right) > width then
+      left = build_left(state, opts, false)
     end
-    local r3 = ops_row(true)
-    if row_width(r3) > width then r3 = ops_row(false) end
-    rows[3] = clip(r3, width)
+    if segs_width(left) + 2 + segs_width(right) > width then
+      right = build_modes_right(applied, draft, false)
+    end
   end
 
-  return rows
+  return { join_row(left, right, width) }
 end
 
 ---@param win table atelier.Window
@@ -267,7 +249,7 @@ function M.draw(win, view)
   click_state[win.buf] = by_line
   if not view.controls then return end
 
-  local rows = M.model(win.state, win.width, { interactive = true })
+  local rows = view.controls.rows or M.model(win.state, win.width, { interactive = true })
   local first = view.controls.first
   for i, row in ipairs(rows) do
     local lnum = first + i - 1

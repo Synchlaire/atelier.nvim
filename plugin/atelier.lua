@@ -12,13 +12,11 @@ vim.api.nvim_create_user_command('Atelier', function(opts)
     atelier.install()
   elseif sub == 'update' then
     atelier.update()
-  elseif sub == 'clean' then
-    atelier.clean()
   else
     atelier.pick()
   end
 end, {
   nargs = '?',
-  complete = function() return { 'install', 'update', 'clean' } end,
-  desc = 'Open the atelier theme picker (or run install/update/clean)',
+  complete = function() return { 'install', 'update' } end,
+  desc = 'Open the atelier theme picker (or run install/update)',
 })

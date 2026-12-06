@@ -135,21 +135,6 @@ function M.attach(window, preview)
 
   map('I', function() Manager.install_missing(window.state) end, 'atelier: install missing')
   map('U', function() Manager.update_all(window.state) end, 'atelier: update all')
-  map('C', function()
-    local plan = Manager.clean_plan(window.state)
-    if #plan == 0 then
-      Manager.clean(window.state, plan)
-      return
-    end
-
-    local names = {}
-    for _, item in ipairs(plan) do names[#names + 1] = '  ' .. item.name end
-    local prompt = ('Archive %d unused theme%s?\n\n%s\n\nYou can restore them from sites/trash.')
-      :format(#plan, #plan == 1 and '' or 's', table.concat(names, '\n'))
-    if vim.fn.confirm(prompt, '&Archive\n&Cancel', 2) == 1 then
-      Manager.clean(window.state, plan)
-    end
-  end, 'atelier: archive unused')
   map('R', function() window:render() end, 'atelier: redraw')
 end
 

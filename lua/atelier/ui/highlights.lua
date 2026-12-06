@@ -109,18 +109,11 @@ function M.define()
     AtelierFilterCursor  = { fg = normal, bold = true },
     -- Underline marks the active row without painting a solid bar.
     AtelierCursorLine    = { underline = true, sp = muted },
-    -- Control strip. Active and preview states use weight + underline instead
-    -- of reverse blocks so every theme stays calm and legible.
-    AtelierControl       = { fg = normal },
+    -- Control strip. Inactive mode stays quiet; active and draft use weight
+    -- + underline so state never relies on color alone.
+    AtelierControl       = { fg = muted },
     AtelierControlActive = { fg = normal, bold = true, underline = true },
     AtelierControlDraft  = { fg = info, bold = true, underline = true },
-    -- Inline palette swatches (foreground-only samples of the active scheme).
-    AtelierSwatch1       = { fg = fg_of('Function', normal) },
-    AtelierSwatch2       = { fg = fg_of('String', normal) },
-    AtelierSwatch3       = { fg = fg_of('Keyword', normal) },
-    AtelierSwatch4       = { fg = fg_of('Type', normal) },
-    AtelierSwatch5       = { fg = accent },
-    AtelierSwatch6       = { fg = err },
   }
 
   for name, def in pairs(groups) do

@@ -8,8 +8,8 @@ local M = {}
 
 local NS = vim.api.nvim_create_namespace('atelier.picker')
 
-local LIST_W = 80
-local LIST_H = 28
+local LIST_W = 68
+local LIST_H = 26
 
 local Controls = require('atelier.ui.volt')
 
@@ -19,14 +19,15 @@ local current
 
 local function desired_height(state, control_rows)
   local Manager = require('atelier.manager')
-  local rows = 7 + control_rows
+  local chrome = 3 + control_rows
+  local rows = chrome
   for _, rt in ipairs(state.themes) do
     rows = rows + 1
     if rt.status == 'failed' and rt.error then rows = rows + 1 end
     if rt.expanded then rows = rows + math.max(1, #Manager.discover(state, rt)) end
   end
   -- The picker never renders fewer than 4 body rows; keep the whole strip visible.
-  return math.max(7 + control_rows + 4, math.min(LIST_H, rows))
+  return math.max(chrome + 4, math.min(LIST_H, rows))
 end
 
 ---@class atelier.Window
@@ -86,8 +87,6 @@ function M.open(state)
     col = col,
     style = 'minimal',
     border = border,
-    title = ' ATELIER · WORKSHOP ',
-    title_pos = 'center',
   })
   if not win_ok then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
@@ -236,7 +235,13 @@ function Window:render()
   if self._closed or not vim.api.nvim_buf_is_valid(self.buf) then return end
   local Picker = require('atelier.ui.picker')
   local view = Picker.render(self.state, self.width, self.height, self.hovered_row, {
-    controls = Controls.model(self.state, self.width, { interactive = self.volt }),
+    build_controls = function(total, visible)
+      return Controls.model(self.state, self.width, {
+        interactive = self.volt,
+        total_variants = total,
+        visible_variants = visible,
+      })
+    end,
     interactive = self.volt,
   })
   apply_diff(self, view)

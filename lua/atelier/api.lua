@@ -20,23 +20,40 @@ end
 
 ---@param s atelier.State
 function M._bind(s)
-  if state then
+  if state and state ~= s then
     finish_preview(state)
-    require('atelier.appearance').stop(state)
+    local appearance = package.loaded['atelier.appearance']
+    if appearance then appearance.stop(state) end
   end
   state = s
 end
 
+function M._reset()
+  if state then
+    finish_preview(state)
+    local appearance = package.loaded['atelier.appearance']
+    if appearance then appearance.stop(state) end
+    state = nil
+  end
+end
+
 function M._state()
+  if not state then
+    local init = package.loaded['atelier']
+    if init and init._hydrate then
+      return init._hydrate()
+    end
+  end
   return state
 end
 
 ---@return atelier.State
 local function require_state()
-  if not state then
+  local s = M._state()
+  if not s then
     error('[atelier] not initialized; call require("atelier").setup({...}) first')
   end
-  return state
+  return s
 end
 
 ---Open the picker.
@@ -82,10 +99,6 @@ end
 
 function M.update()
   require('atelier.manager').update_all(require_state())
-end
-
-function M.clean()
-  require('atelier.manager').clean(require_state())
 end
 
 ---@param event string

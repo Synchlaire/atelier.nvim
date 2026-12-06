@@ -1,37 +1,16 @@
--- Install / update / clean orchestration. Owns directory layout under
+-- Install / update orchestration. Owns directory layout under
 -- config.data_dir/sites/<name> and feeds jobs.lua. Mutates state.themes[i]
--- entries and emits 'theme_changed' on the bus when statuses move.
+-- entries and emits 'state_changed' on the bus when statuses move.
 --
-local uv = vim.uv or vim.loop
+local Loader = require('atelier.loader')
 local M = {}
 
----Absolute directory where a remote spec is cloned. Built-ins and local
----specs return nil — those have nothing to manage.
+---Absolute directory where a remote spec is cloned. Built-ins return nil.
 ---@param state atelier.State
 ---@param spec atelier.ThemeSpec
 ---@return string|nil
 function M.dir_for(state, spec)
-  if spec.builtin then return nil end
-  if spec.local_path then return spec.local_path end
-  return vim.fs.joinpath(state.config.data_dir, 'sites', spec.name)
-end
-
----@param dir string
----@return boolean
-local function dir_exists(dir)
-  local stat = uv.fs_stat(dir)
-  return stat ~= nil and stat.type == 'directory'
-end
-
----Add the install dir to runtimepath so :colorscheme can find it.
----Idempotent.
----@param dir string
-local function add_to_rtp(dir)
-  if not dir then return end
-  for _, path in ipairs(vim.opt.rtp:get()) do
-    if path == dir then return end
-  end
-  vim.opt.rtp:prepend(dir)
+  return Loader.dir_for(state.config.data_dir, spec)
 end
 
 ---Inspect one provider without making it available on runtimepath.
@@ -40,7 +19,7 @@ end
 function M.refresh_entry(state, rt)
   if rt.status == 'installing' or rt.status == 'updating' then return end
   local dir = M.dir_for(state, rt.spec)
-  rt.status = (rt.spec.builtin or dir_exists(dir)) and 'installed' or 'missing'
+  rt.status = (rt.spec.builtin or Loader.dir_exists(dir)) and 'installed' or 'missing'
 end
 
 ---Inspection and installation never activate a provider.
@@ -62,7 +41,7 @@ function M.activate(state, rt)
   if rt.status ~= 'installed' then
     return false, rt.spec.name .. ' is not installed; run :Atelier install'
   end
-  add_to_rtp(M.dir_for(state, rt.spec))
+  Loader.add_to_rtp(M.dir_for(state, rt.spec))
   rt.activated = true
   return true
 end
@@ -239,77 +218,13 @@ function M.update_all(state, on_finished)
   })
 end
 
----List install directories that are no longer represented by the config.
----@param state atelier.State
----@return { name: string, path: string }[]
-function M.clean_plan(state)
-  local sites_dir = vim.fs.joinpath(state.config.data_dir, 'sites')
-  if not dir_exists(sites_dir) then return {} end
-
-  local known = {}
-  for _, rt in ipairs(state.themes) do
-    if not rt.spec.builtin and not rt.spec.local_path then
-      known[rt.spec.name] = true
-    end
-  end
-
-  local handle = uv.fs_scandir(sites_dir)
-  if not handle then return {} end
-  local plan = {}
-  while true do
-    local name, t = uv.fs_scandir_next(handle)
-    if not name then break end
-    if t == 'directory' and name ~= 'trash' and not known[name] then
-      plan[#plan + 1] = { name = name, path = vim.fs.joinpath(sites_dir, name) }
-    end
-  end
-  table.sort(plan, function(a, b) return a.name < b.name end)
-  return plan
-end
-
----Move unused theme directories into a recoverable trash directory.
----@param state atelier.State
----@param plan { name: string, path: string }[]|nil
----@return { moved: integer, failed: integer, trash_dir: string|nil }
-function M.clean(state, plan)
-  plan = plan or M.clean_plan(state)
-  if #plan == 0 then
-    state.ui.message = 'The bench is already clean.'
-    state.bus:emit('clean_finished', { moved = 0, failed = 0 })
-    state.bus:emit('state_changed')
-    return { moved = 0, failed = 0, trash_dir = nil }
-  end
-
-  local sites_dir = vim.fs.joinpath(state.config.data_dir, 'sites')
-  local trash_dir = vim.fs.joinpath(sites_dir, 'trash', os.date('%Y%m%d-%H%M%S'))
-  vim.fn.mkdir(trash_dir, 'p')
-  local moved, failed = 0, 0
-  for _, item in ipairs(plan) do
-    local destination = vim.fs.joinpath(trash_dir, item.name)
-    if uv.fs_rename(item.path, destination) then
-      moved = moved + 1
-    else
-      failed = failed + 1
-    end
-  end
-
-  local failure_summary = ''
-  if failed > 0 then failure_summary = (' · %d failed'):format(failed) end
-  state.ui.message = ('Bench cleaned · %d archived%s.'):format(moved, failure_summary)
-  local result = { moved = moved, failed = failed, trash_dir = trash_dir }
-  state.bus:emit('clean_finished', result)
-  state.bus:emit('state_changed')
-  return result
-end
-
 ---Discover and cache the theme variants for a runtime entry.
 ---@param state atelier.State
 ---@param rt atelier.ThemeRuntime
 function M.discover(state, rt)
   if rt.themes then return rt.themes end
   local dir = M.dir_for(state, rt.spec)
-  if dir and not dir_exists(dir) then return {} end
-  local Loader = require('atelier.loader')
+  if dir and not Loader.dir_exists(dir) then return {} end
   rt.themes = Loader.filter(Loader.discover_themes(dir), rt.spec)
   return rt.themes
 end

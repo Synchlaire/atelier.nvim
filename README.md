@@ -3,13 +3,12 @@
 A small, fast colorscheme manager for Neovim.
 
 - Parallel install/update (no serial pipeline)
-- Demand-loaded theme providers; only the saved provider is activated at startup
+- O(1) lazy startup: only the saved provider is normalized and activated at startup
 - Early restore of the last selection, before the first editor render
-- Diffed picker with lazy-loaded Volt controls and a keyboard-only fallback
+- Minimal diffed picker with native clickable Light / Dark / Auto header controls (zero external dependencies)
 - Light / Dark / Auto preference, with optional Linux desktop following
 - Explicit `<Space>` preview that restores on cancel
-- Distinct preview/applied states with visible operation progress
-- Recoverable cleanup: unused themes are archived, never silently deleted
+- Distinct preview/applied states with inline operation progress
 - Tiny config schema, callback-based escape hatches
 - Single explicit `State` table — no module-level globals
 
@@ -17,7 +16,7 @@ A small, fast colorscheme manager for Neovim.
 
 Neovim 0.10+ and `git` on your `PATH`.
 
-[`nvzone/volt`](https://github.com/nvzone/volt) enables clickable picker controls. Without it the picker remains usable by keyboard and shows an installation hint. Linux Auto mode uses `gdbus` (provided by GLib) and an XDG desktop portal exposing the Settings interface; if unavailable, Atelier keeps the last effective background. Other platforms can supply a custom provider.
+Linux Auto mode uses `gdbus` (provided by GLib) and an XDG desktop portal exposing the Settings interface; if unavailable, Atelier keeps the last effective background. Other platforms can supply a custom provider.
 
 ## Install
 
@@ -25,7 +24,6 @@ With lazy.nvim:
 
 ```lua
 return {
-  { 'nvzone/volt', lazy = true }, -- required only when :Atelier opens
   {
     'Synchlaire/atelier.nvim',
     lazy = false,
@@ -49,7 +47,7 @@ return {
 
 Open the picker with `:Atelier`. Press `I` to install missing themes, `U` to update, `<CR>` to commit a selection, `q` or `<Esc>` to cancel.
 
-Keep Volt as a separate lazy spec rather than an eager dependency of Atelier. lazy.nvim loads its Lua module on the first picker open. Atelier itself must run during startup to restore the selected colorscheme early. Themes managed by Atelier should not also be eagerly loaded by another plugin manager.
+Atelier itself runs during startup to restore only the selected colorscheme early while keeping all other configured themes unnormalized and off `runtimepath` until needed. Themes managed by Atelier should not also be eagerly loaded by another plugin manager.
 
 ## Configuration
 
@@ -98,7 +96,6 @@ require('atelier').setup({
 | `:Atelier`        | Open the picker                 |
 | `:Atelier install`| Install all missing themes      |
 | `:Atelier update` | Update all installed themes     |
-| `:Atelier clean`  | Archive themes no longer in your config under `sites/trash/` |
 
 ## Picker keys
 
@@ -116,8 +113,8 @@ The picker groups themes by spec. Each group has a header (`▾`/`▸`) you can 
 | `q` / `<Esc>`       | Close (or clear filter if one is active)              |
 | `b`                 | Preview the opposite explicit mode (`B` and `t` remain aliases) |
 | `a`                 | Preview Auto mode, following the desktop when supported |
-| `?`                 | Show the workshop action reference                    |
-| `I` / `U` / `C`     | Install missing / update all / archive unused         |
+| `?`                 | Show key reference                                    |
+| `I` / `U`           | Install missing / update all                          |
 | `R`                 | Force redraw                                          |
 
 Filtering force-expands any spec whose name or variants match, so a search like `/dark` immediately surfaces every dark variant across every group.
@@ -133,7 +130,7 @@ Auto following is enabled only when either:
 
 A fixed or unknown theme does not start desktop following. You can still choose it normally. Selecting a declared variant directly respects that variant even if the previous selection used the opposite explicit mode. Mode controls instead request a compatible variant; a fixed-only theme rejects an unsupported mode with a visible message.
 
-With Volt installed, click **Light / Dark / Auto** to preview a preference. Keyboard equivalents are `b` for the opposite explicit background and `a` for Auto. These are drafts: `<CR>` applies and remembers the selection, while closing restores the original theme and background. Auto drafts may react to host changes, but no preview writes state. On cancellation, a committed Auto selection catches up with the latest host value.
+Click **Light / Dark / Auto** in the top bar to preview a preference. Keyboard equivalents are `b` for the opposite explicit background and `a` for Auto. These are drafts: `<CR>` applies and remembers the selection, while closing restores the original theme and background. Auto drafts may react to host changes, but no preview writes state. On cancellation, a committed Auto selection catches up with the latest host value.
 
 Atelier stores the user-selected variant anchor (`choice`), effective variant (`theme`), preference (`mode`) and effective `background` under `<data_dir>/state.json`. An Auto round trip returns to the chosen variant when its declared background returns, even if several variants share that background. Successful host changes refresh the effective-result cache without changing the mode or anchor, avoiding repeated startup flips from an outdated cached background. Existing state files are read without requiring a reset: a legacy background matching declared metadata inherits `mode`; an undeclared override remains explicit.
 
@@ -160,7 +157,7 @@ Providers are stopped when neither the committed selection nor an Auto draft nee
 
 Status checks, installation and variant discovery do not activate theme providers. A provider is added to `runtimepath` only before previewing, applying or restoring it. Previously used providers remain there because Lua modules may reference them; this is demand loading, not unsafe module unloading. Before the first activation, direct `:colorscheme` calls and provider-shipped integrations are unavailable; use `atelier.load(spec_name, variant)` to activate the provider first.
 
-Atelier manages colorschemes, not arbitrary plugin lifecycles: runtime-only activation does not source a provider's `plugin/` scripts. Use `before` / `after` hooks for theme-specific setup, or manage a theme's additional plugin lifecycle externally. Core operations work without Volt; the picker and Volt are never required by `setup()`.
+Atelier manages colorschemes, not arbitrary plugin lifecycles: runtime-only activation does not source a provider's `plugin/` scripts. Use `before` / `after` hooks for theme-specific setup, or manage a theme's additional plugin lifecycle externally. The picker and full catalog state are never required by `setup()`.
 
 Restoration hooks now run inside `setup()`, not at `VimEnter`. Any modules required by `before`, `after` or `on_load` must already be available at that point; configure their loading order explicitly rather than relying on a later startup event.
 
@@ -177,14 +174,11 @@ atelier.list()                    -- runtime info for every theme
 
 atelier.install()
 atelier.update()
-atelier.clean()
 
 atelier.on('state_changed', function() ... end)
 ```
 
-Events: `state_changed`, `install_finished`, `update_finished`, `clean_finished`.
-
-`atelier.clean()` moves unknown theme directories into a timestamped directory under `<data_dir>/sites/trash/`. The picker asks for confirmation and lists every affected theme first.
+Events: `state_changed`, `install_finished`, `update_finished`.
 
 ## Development
 
@@ -193,10 +187,10 @@ Run the regression suite from the repository root:
 ```sh
 nvim --clean --headless -u NONE -l tests/run.lua
 nvim --clean --headless -u NONE -l tests/desktop.lua
-ATELIER_VOLT_PATH=/path/to/volt nvim --clean --headless -u NONE -l tests/ui.lua
+nvim --clean --headless -u NONE -l tests/ui.lua
 ```
 
-The UI suite runs fallback tests without Volt and reports skipped drawing tests. Set `ATELIER_VOLT_PATH` to exercise real Volt rendering. Desktop tests use a fake transport, not your running desktop.
+Desktop tests use a fake transport, not your running desktop.
 
 Reproducible isolated startup measurements and before/after results are in [docs/performance.md](docs/performance.md). For a fresh working-tree measurement:
 

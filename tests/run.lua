@@ -119,6 +119,9 @@ test('setup restores only the active provider synchronously', function(temp)
   require('atelier').setup(cfg)
   eq(vim.g.colors_name, 'fixture_light')
   eq(vim.o.background, 'light')
+  eq(require('atelier').current(), {
+    spec_name = 'pair', choice = 'fixture_light', theme = 'fixture_light', background = 'light', mode = 'light',
+  })
   local paths = vim.opt.rtp:get()
   assert(vim.tbl_contains(paths, cfg.themes[1][1]))
   assert(not vim.tbl_contains(paths, second))
@@ -126,6 +129,38 @@ test('setup restores only the active provider synchronously', function(temp)
   eq(saved(cfg), before)
   assert(not package.loaded['atelier.ui'])
   assert(not package.loaded.volt)
+end)
+
+test('lazy startup avoids loading state, manager, selection and appearance for explicit mode', function(temp)
+  local cfg = config_for(temp)
+  for i = 1, 20 do
+    local dir = plugin(vim.fs.joinpath(temp, 'extra-' .. i), { 'extra-' .. i })
+    cfg.themes[#cfg.themes + 1] = { dir, name = 'extra-' .. i }
+  end
+  require('atelier.persist').write(cfg.data_dir, {
+    spec_name = 'pair', theme = 'fixture_dark', background = 'dark', mode = 'dark',
+  })
+  for _, mod in ipairs({
+    'atelier', 'atelier.api', 'atelier.state', 'atelier.events',
+    'atelier.manager', 'atelier.selection', 'atelier.appearance', 'atelier.desktop',
+  }) do
+    package.loaded[mod] = nil
+  end
+  require('atelier').setup(cfg)
+  eq(vim.g.colors_name, 'fixture_dark')
+  eq(require('atelier').current().theme, 'fixture_dark')
+  assert(package.loaded['atelier.state'] == nil, 'state should stay lazy')
+  assert(package.loaded['atelier.events'] == nil, 'events should stay lazy')
+  assert(package.loaded['atelier.manager'] == nil, 'manager should stay lazy')
+  assert(package.loaded['atelier.selection'] == nil, 'selection should stay lazy')
+  assert(package.loaded['atelier.appearance'] == nil, 'appearance should stay lazy')
+  assert(package.loaded['atelier.api'] == nil, 'api should stay lazy')
+  -- First interactive/API call hydrates the full catalog transparently.
+  local list = require('atelier').list()
+  eq(#list, 21)
+  eq(list[1].activated, true)
+  eq(list[1].status, 'installed')
+  eq(list[2].status, 'unknown')
 end)
 
 test('setup without persisted selection activates nothing', function(temp)
@@ -467,27 +502,6 @@ test('repeated setup stops previous appearance subscriptions', function(temp)
   assert(require('atelier').load('pair', 'fixture_dark'))
   require('atelier').setup(config_for(temp, { persist = false }))
   assert(stops > 0)
-end)
-
-test('clean archives unknown theme directories', function(temp)
-  local sites = vim.fs.joinpath(temp, 'sites')
-  vim.fn.mkdir(vim.fs.joinpath(sites, 'known'), 'p')
-  vim.fn.mkdir(vim.fs.joinpath(sites, 'unused'), 'p')
-  vim.fn.writefile({ 'keep me' }, vim.fs.joinpath(sites, 'unused', 'marker'))
-  local events = {}
-  local state = {
-    config = { data_dir = temp }, themes = {{ spec = { name = 'known', url = 'https://example.invalid/known' } }},
-    ui = {}, bus = { emit = function(_, event) events[#events + 1] = event end },
-  }
-  local manager = require('atelier.manager')
-  local plan = manager.clean_plan(state)
-  eq(#plan, 1)
-  local result = manager.clean(state, plan)
-  eq(result.moved, 1)
-  eq(result.failed, 0)
-  assert(vim.fn.isdirectory(vim.fs.joinpath(sites, 'unused')) == 0)
-  assert(vim.fn.filereadable(vim.fs.joinpath(result.trash_dir, 'unused', 'marker')) == 1)
-  eq(events[#events], 'state_changed')
 end)
 
 test('git continuations run outside fast events', function()

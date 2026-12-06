@@ -105,31 +105,35 @@ test('highlights rebuild after ColorScheme, stay flat (no bg), and keep user ove
   H.define()
 end)
 
-test('native strip draws over reserved lines without volt or global side effects', function()
+test('native header strip draws over line 1 without volt or global side effects', function()
   local state = new_state()
   local w = open(state)
   assert(w.volt)
   assert(package.loaded['volt'] == nil, 'should not load external volt')
   local marks = strip_marks(w)
-  local l2, l3, l4 = marks_text(marks[2]), marks_text(marks[3]), marks_text(marks[4])
-  for _, label in ipairs({ 'Light', 'Dark', 'Auto' }) do assert(l2:find(label, 1, true), l2) end
-  assert(l3:find('applied auto', 1, true) and l3:find('bg ' .. vim.o.background, 1, true), l3)
-  assert(l4:find('Install', 1, true) and l4:find('Update', 1, true), l4)
-  eq(w.rows[2].kind, 'control')
-  eq(w.rows[5].kind, 'rule')
-  eq(vim.api.nvim_buf_get_lines(w.buf, 1, 4, false), { '', '', '' })
+  local l1 = marks_text(marks[1])
+  assert(l1:find('ATELIER', 1, true) and l1:find('2', 1, true), l1)
+  for _, label in ipairs({ 'Light', 'Dark', 'Auto' }) do assert(l1:find(label, 1, true), l1) end
+  eq(w.rows[1].kind, 'control')
+  eq(w.rows[2].kind, 'rule')
+  eq(vim.api.nvim_buf_get_lines(w.buf, 0, 1, false), { '' })
+  -- Clean group headers: fold glyph + preserved case, no horizontal fill or "(N hidden)".
+  local lines = vim.api.nvim_buf_get_lines(w.buf, 0, -1, false)
+  local spec_line = lines[3]
+  assert(spec_line:find('alpha', 1, true), spec_line)
+  assert(not spec_line:find('hidden', 1, true), spec_line)
+  assert(not spec_line:find('────', 1, true), spec_line)
   eq(vim.o.mouse, mouse_before)
   w:close()
   eq(require('atelier.ui.volt').clickables(w.buf), nil)
 end)
 
-  test('applied vs preview draft and effective background are distinct', function()
+  test('applied vs preview draft states are distinct on the header and footer', function()
     local state = new_state()
     local w = open(state)
     state.current.mode = 'dark'
     state.bus:emit('state_changed')
-    local seg = {}
-    for _, s in ipairs(strip_marks(w)[2]) do seg[#seg + 1] = s end
+    local seg = strip_marks(w)[1]
     local function group_of(label)
       for _, s in ipairs(seg) do if s[1]:find(label, 1, true) then return s[2] end end
     end
@@ -137,10 +141,10 @@ end)
     eq(group_of('Light'), 'AtelierControl')
     state.ui.previewed = { spec_name = 'alpha', theme = 'alpha-one', mode = 'light' }
     state.bus:emit('state_changed')
-    seg = strip_marks(w)[2]
+    seg = strip_marks(w)[1]
     eq(group_of('Light'), 'AtelierControlDraft')
-    local status = marks_text(strip_marks(w)[3])
-    assert(status:find('applied dark', 1, true) and status:find('preview light', 1, true), status)
+    local footer = vim.api.nvim_buf_get_lines(w.buf, -2, -1, false)[1]
+    assert(footer:find('preview', 1, true) and footer:find('alpha-one', 1, true), footer)
     w:close()
   end)
 
@@ -151,10 +155,10 @@ end)
     w.on_mode = function(mode) got = mode; return true end
     local click = vim.fn.maparg('<LeftMouse>', 'n', false, true)
     assert(type(click.callback) == 'function', 'no buffer-local mouse map')
-    local items = require('atelier.ui.volt').clickables(w.buf)[2]
-    local target
+    local items = require('atelier.ui.volt').clickables(w.buf)[1]
+    local target = {}
     for _, it in ipairs(items) do
-      if it.actions and it.col_end - it.col_start >= 4 then target = target or {} ; target[#target + 1] = it end
+      if it.actions and it.col_end - it.col_start >= 4 then target[#target + 1] = it end
     end
     eq(#target, 3)
     local real = rawget(vim.fn, 'getmousepos')
@@ -164,9 +168,9 @@ end)
       end)
       vim.api.nvim_win_call(w.win, click.callback)
     end
-    click_at(2, target[2].col_start + 1) -- Dark
+    click_at(1, target[2].col_start + 1) -- Dark
     eq(got, 'dark')
-    click_at(2, target[1].col_start)     -- Light
+    click_at(1, target[1].col_start)     -- Light
     eq(got, 'light')
     -- a theme row moves the cursor
     local theme_line
@@ -175,15 +179,17 @@ end)
     eq(vim.api.nvim_win_get_cursor(w.win)[1], theme_line)
     -- on_mode returning false surfaces feedback
     w.on_mode = function() return false end
-    click_at(2, target[3].col_start + 1)
+    click_at(1, target[3].col_start + 1)
     assert(state.ui.message and state.ui.message:find('auto', 1, true), state.ui.message)
     rawset(vim.fn, 'getmousepos', real) -- nil restores the lazy lookup
     w:close()
   end)
 
-  test('operation buttons reuse buffer-local key actions', function()
+  test('operation buttons reuse buffer-local key actions and C clean is removed', function()
     local state = new_state()
     local w = open(state)
+    require('atelier.ui.keymap').attach(w, require('atelier.ui.preview').new(state))
+    assert(not w:invoke_key('C'), 'C clean keymap should not exist')
     local called = 0
     vim.keymap.set('n', 'I', function() called = called + 1 end, { buffer = w.buf })
     assert(w:invoke_key('I'))
@@ -193,13 +199,13 @@ end)
     w:close()
   end)
 
-  test('operation progress replaces the action row', function()
+  test('operation progress replaces the mode selector on line 1', function()
     local state = new_state()
     local w = open(state)
     state.operation = { kind = 'install', completed = 2, total = 4, failed = 1 }
     state.bus:emit('state_changed')
-    local l4 = marks_text(strip_marks(w)[4])
-    assert(l4:find('INSTALL 2/4', 1, true) and l4:find('1 failed', 1, true), l4)
+    local l1 = marks_text(strip_marks(w)[1])
+    assert(l1:find('INSTALL 2/4', 1, true) and l1:find('1 failed', 1, true), l1)
     w:close()
   end)
 
@@ -209,9 +215,11 @@ end)
     state.ui.help = true
     state.bus:emit('state_changed')
     eq(vim.tbl_count(strip_marks(w)), 0)
+    local help_text = table.concat(vim.api.nvim_buf_get_lines(w.buf, 0, -1, false), '\n')
+    assert(not help_text:find('archive', 1, true), 'help card should not mention archive')
     state.ui.help = false
     state.bus:emit('state_changed')
-    eq(vim.tbl_count(strip_marks(w)), 3)
+    eq(vim.tbl_count(strip_marks(w)), 1)
     w:close()
   end)
 
@@ -227,9 +235,8 @@ end)
       for _, v in pairs(strip_marks(w)) do
         assert(vim.fn.strdisplaywidth(marks_text(v)) <= w.width, marks_text(v))
       end
-      local l2 = marks_text(strip_marks(w)[2])
-      assert(l2:find('L', 1, true) and l2:find('D', 1, true) and l2:find('A', 1, true), l2)
-      assert(marks_text(strip_marks(w)[3]):find('auto', 1, true))
+      local l1 = marks_text(strip_marks(w)[1])
+      assert(l1:find('L', 1, true) and l1:find('D', 1, true) and l1:find('A', 1, true), l1)
     end
     vim.o.columns = saved
     w:close()
