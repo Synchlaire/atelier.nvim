@@ -43,6 +43,8 @@ function M.open(window, preview)
   local handoff = preview:visual_snapshot()
   local confirmed = false
 
+  local live_preview = state.config.theme_preview == true
+
   snacks.picker.pick({
     source = 'atelier',
     title = 'atelier themes',
@@ -54,12 +56,14 @@ function M.open(window, preview)
         { '(' .. item.spec_name .. ')', 'AtelierSubtle' },
       }
     end,
-    -- Live preview as the user moves through results. The built-in picker
-    -- previews explicitly with <Space>; Snacks owns its own cursor-driven UI.
+    -- Live preview on cursor movement is opt-in via `theme_preview = true`
+    -- so themes stay unloaded off runtimepath until selected by default.
     preview = function(ctx)
-      local item = ctx.item
-      if item and item.rt and item.rt.status == 'installed' then
-        preview:preview_item(item)
+      if live_preview then
+        local item = ctx.item
+        if item and item.rt and item.rt.status == 'installed' then
+          preview:preview_item(item)
+        end
       end
       return false -- we don't render anything in the preview pane
     end,

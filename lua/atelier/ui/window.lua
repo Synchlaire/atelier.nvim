@@ -176,6 +176,12 @@ function Window:_dispose()
     pcall(self.on_close)
     self.on_close = nil
   end
+  if current == nil then
+    local highlights = package.loaded['atelier.ui.highlights']
+    if highlights and highlights.teardown then
+      highlights.teardown()
+    end
+  end
 end
 
 ---@param view atelier.PickerView
@@ -258,6 +264,7 @@ function Window:resize()
   })
   -- Widths changed: diff against the real buffer, not the cached lines.
   self.prev_lines = vim.api.nvim_buf_get_lines(self.buf, 0, -1, false)
+  self._controls_sig = nil
   self:render()
 end
 
@@ -306,11 +313,34 @@ function Window:invoke_key(key)
   return ok
 end
 
----Re-render triggered by cursor move (info row depends on hovered_row).
+---Update only the footer line on cursor movement (avoiding full body/control
+---re-renders across large catalogs).
 ---@param row atelier.PickerRow|nil
 function Window:refresh_info(row)
   self.hovered_row = row
-  self:render()
+  if self._closed or not vim.api.nvim_buf_is_valid(self.buf) then return end
+  local ui = self.state.ui
+  if ui.help or ui.mode == 'filter' or ui.message or ui.previewed then return end
+  local n = #self.rows
+  if n == 0 or self.rows[n].kind ~= 'footer' then return end
+
+  local Picker = require('atelier.ui.picker')
+  local footer_line, footer_hls = Picker.render_footer(self.state, self.width, row)
+  if self.prev_lines[n] == footer_line then return end
+
+  local mod_ok = pcall(vim.api.nvim_set_option_value, 'modifiable', true, { buf = self.buf })
+  if not mod_ok then return end
+  pcall(vim.api.nvim_buf_set_lines, self.buf, n - 1, n, false, { footer_line })
+  pcall(vim.api.nvim_set_option_value, 'modifiable', false, { buf = self.buf })
+  pcall(vim.api.nvim_buf_clear_namespace, self.buf, NS, n - 1, n)
+  for _, h in ipairs(footer_hls) do
+    pcall(vim.api.nvim_buf_set_extmark, self.buf, NS, n - 1, h.col_start, {
+      end_col = h.col_end >= 0 and h.col_end or nil,
+      end_line = h.col_end >= 0 and nil or n,
+      hl_group = h.group,
+    })
+  end
+  self.prev_lines[n] = footer_line
 end
 
 ---@return atelier.PickerRow|nil

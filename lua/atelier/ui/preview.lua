@@ -76,15 +76,41 @@ function Preview:commit_item(item)
   local applying_draft = draft and draft.spec_name == item.spec_name
     and (item.theme == draft.choice or item.theme == draft.theme)
   local choice = applying_draft and (draft.choice or draft.theme) or item.theme
-  local ok, result = Selection.load(self.state, item.spec_name, choice, {
-    mode = self.mode, strict_mode = applying_draft,
-    background = draft and draft.background or self.snapshot_background,
-  })
-  if not ok then
-    self.state.ui.message = 'Apply failed: ' .. tostring(result)
-    self.state.bus:emit('state_changed')
-    return false
+
+  -- Reuse the already-loaded preview instead of re-executing :colorscheme;
+  -- only the global on_load hook was deferred during preview.
+  local previewed = self.state.ui.previewed
+  local reuse_preview = previewed ~= nil
+    and applying_draft
+    and self.mode == previewed.mode
+    and vim.g.colors_name == previewed.theme
+    and vim.o.background == previewed.background
+
+  local result
+  if reuse_preview then
+    result = vim.deepcopy(previewed)
+    local on_load = self.state.config.on_load
+    if on_load then
+      local ok_hook, hook_err = pcall(on_load, result.theme)
+      if not ok_hook then
+        vim.schedule(function()
+          vim.notify('[atelier] on_load failed: ' .. tostring(hook_err), vim.log.levels.WARN)
+        end)
+      end
+    end
+  else
+    local ok, loaded = Selection.load(self.state, item.spec_name, choice, {
+      mode = self.mode, strict_mode = applying_draft,
+      background = draft and draft.background or self.snapshot_background,
+    })
+    if not ok then
+      self.state.ui.message = 'Apply failed: ' .. tostring(loaded)
+      self.state.bus:emit('state_changed')
+      return false
+    end
+    result = loaded
   end
+
   self.committed = true
   self.state.ui.message = ('Applied %s · %s%s.'):format(result.theme, result.mode,
     self.state.config.persist and ' · saved' or '')

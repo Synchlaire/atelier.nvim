@@ -26,6 +26,7 @@
 ---@field data_dir string
 ---@field on_load fun(name: string)|nil
 ---@field mode 'auto'|'dark'|'light' Default preference when no saved mode exists.
+---@field theme_preview boolean Opt-in live cursor preview in external pickers (Snacks). Default false so themes stay unloaded until selected.
 ---@field desktop_provider table|nil Optional appearance provider with start(callback) -> stop.
 
 local M = {}
@@ -38,6 +39,7 @@ M.defaults = {
   preview_delay_ms = 120, -- deprecated; retained so existing configs keep normalizing cleanly
   persist = true,
   mode = 'auto',
+  theme_preview = false,
   activity = false,
   data_dir = '', -- resolved in normalize() so tests can stub vim.fn.stdpath
   on_load = nil,
@@ -234,6 +236,7 @@ function M.normalize(user)
     preview_delay_ms = math.max(0, tonumber(user.preview_delay_ms) or M.defaults.preview_delay_ms),
     persist = user.persist ~= false,
     mode = mode,
+    theme_preview = user.theme_preview == true,
     desktop_provider = user.desktop_provider,
     activity = user.activity == true,
     data_dir = data_dir,

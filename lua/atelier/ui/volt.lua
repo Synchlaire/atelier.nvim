@@ -52,11 +52,13 @@ function M.modes(state)
   return applied, draft
 end
 
+local strwidth = vim.api.nvim_strwidth
+
 ---Clip a row of segments to `width` display cells.
 local function clip(row, width)
   local out, used = {}, 0
   for _, seg in ipairs(row) do
-    local w = vim.fn.strdisplaywidth(seg[1])
+    local w = strwidth(seg[1])
     if used + w <= width then
       out[#out + 1] = seg
       used = used + w
@@ -74,7 +76,7 @@ end
 
 local function segs_width(segs)
   local w = 0
-  for _, seg in ipairs(segs) do w = w + vim.fn.strdisplaywidth(seg[1]) end
+  for _, seg in ipairs(segs) do w = w + strwidth(seg[1]) end
   return w
 end
 
@@ -236,7 +238,25 @@ end
 function M.attach(win)
   click_state[win.buf] = {}
   win._controls = true
+  win._controls_sig = nil
   map_mouse(win)
+end
+
+local function controls_signature(first, rows)
+  local parts = { tostring(first) }
+  for _, row in ipairs(rows) do
+    parts[#parts + 1] = '\n'
+    for _, seg in ipairs(row) do
+      local act = seg[3]
+      parts[#parts + 1] = seg[1]
+      parts[#parts + 1] = '\0'
+      parts[#parts + 1] = seg[2] or ''
+      parts[#parts + 1] = '\0'
+      parts[#parts + 1] = act and ((act.kind or '') .. ':' .. (act.mode or act.key or '')) or ''
+      parts[#parts + 1] = '\1'
+    end
+  end
+  return table.concat(parts)
 end
 
 ---Redraw (or clear, when the view has no strip, e.g. the help card).
@@ -244,13 +264,24 @@ end
 ---@param view atelier.PickerView
 function M.draw(win, view)
   if not win._controls or not vim.api.nvim_buf_is_valid(win.buf) then return end
-  pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
-  local by_line = {}
-  click_state[win.buf] = by_line
-  if not view.controls then return end
+  if not view.controls then
+    if win._controls_sig == false then return end
+    pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
+    click_state[win.buf] = {}
+    win._controls_sig = false
+    return
+  end
 
   local rows = view.controls.rows or M.model(win.state, win.width, { interactive = true })
   local first = view.controls.first
+  local sig = controls_signature(first, rows)
+  if win._controls_sig == sig then return end
+
+  pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
+  local by_line = {}
+  click_state[win.buf] = by_line
+  win._controls_sig = sig
+
   for i, row in ipairs(rows) do
     local lnum = first + i - 1
     local virt_text = {}
@@ -258,7 +289,7 @@ function M.draw(win, view)
     local col = 0
     for _, seg in ipairs(row) do
       local text, group, action = seg[1], seg[2], seg[3]
-      local w = vim.fn.strdisplaywidth(text)
+      local w = strwidth(text)
       virt_text[#virt_text + 1] = { text, group }
       if action then
         local act = action
@@ -282,6 +313,7 @@ end
 function M.detach(win)
   if not win._controls then return end
   click_state[win.buf] = nil
+  win._controls_sig = nil
   if vim.api.nvim_buf_is_valid(win.buf) then
     pcall(vim.api.nvim_buf_clear_namespace, win.buf, M.NS, 0, -1)
   end

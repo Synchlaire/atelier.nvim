@@ -79,6 +79,7 @@ require('atelier').setup({
   parallel = 4,               -- worker pool size for git ops
   persist = true,             -- remember the last selection across sessions
   mode = 'auto',              -- fallback preference if no saved mode: 'auto' | 'dark' | 'light'
+  theme_preview = false,      -- if true, snacks.picker (<C-/>) live-previews on cursor move
   desktop_provider = nil,     -- optional { start = function(callback) return stop end }
   activity = false,           -- (reserved) usage tracking
   data_dir = nil,             -- defaults to stdpath('data')/atelier

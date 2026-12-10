@@ -41,6 +41,23 @@ local function follows(state, selection, mode)
   return mode == 'auto' and rt and require('atelier.selection').supports_auto(rt.spec)
 end
 
+function M._on_change(state, generation, background, err)
+  local desktop = state.desktop
+  if not desktop or generation ~= desktop.generation then return end
+  if err then
+    state.ui.message = 'Auto unavailable; keeping ' .. (vim.o.background) .. ': ' .. tostring(err)
+    state.bus:emit('state_changed')
+  end
+  if desktop.background == background then return end
+  desktop.background = background
+  local transaction = state.preview
+  if transaction then
+    if transaction.mode == 'auto' and state.ui.previewed then transaction:refresh_auto() end
+  else
+    M.sync(state)
+  end
+end
+
 function M.reconcile(state)
   state.desktop = state.desktop or { background = nil }
   local desktop = state.desktop
@@ -56,22 +73,9 @@ function M.reconcile(state)
   desktop.following = true
   desktop.generation = (desktop.generation or 0) + 1
   local generation = desktop.generation
-  local function changed(background, err)
-    if generation ~= desktop.generation then return end
-    if err then
-      state.ui.message = 'Auto unavailable; keeping ' .. (vim.o.background) .. ': ' .. tostring(err)
-      state.bus:emit('state_changed')
-    end
-    if desktop.background == background then return end
-    desktop.background = background
-    local transaction = state.preview
-    if transaction then
-      if transaction.mode == 'auto' and state.ui.previewed then transaction:refresh_auto() end
-    else
-      M.sync(state)
-    end
-  end
-  desktop.stop = require('atelier.desktop').start({ provider = state.config.desktop_provider }, changed)
+  desktop.stop = require('atelier.desktop').start({ provider = state.config.desktop_provider }, function(background, err)
+    M._on_change(state, generation, background, err)
+  end)
 end
 
 return M

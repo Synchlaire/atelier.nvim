@@ -336,5 +336,29 @@ end)
     w:close()
   end)
 
+  test('closing picker tears down ColorScheme highlights autocmd and refresh_info updates footer only', function()
+    local H = require('atelier.ui.highlights')
+    local state = new_state()
+    H.setup()
+    local w = open(state)
+    eq(#vim.api.nvim_get_autocmds({ event = 'ColorScheme', group = 'AtelierHighlights' }), 1)
+    local alpha_row, beta_row
+    for _, r in ipairs(w.rows) do
+      if r.kind == 'spec_header' and r.spec_name == 'alpha' then alpha_row = r end
+      if r.kind == 'spec_header' and r.spec_name == 'beta' then beta_row = r end
+    end
+    w:refresh_info(alpha_row)
+    local footer1 = vim.api.nvim_buf_get_lines(w.buf, -2, -1, false)[1]
+    assert(footer1:find('builtin', 1, true), footer1)
+    state.by_name.beta.spec.builtin = false
+    state.by_name.beta.spec.source = 'owner/beta.nvim'
+    w:refresh_info(beta_row)
+    local footer2 = vim.api.nvim_buf_get_lines(w.buf, -2, -1, false)[1]
+    assert(footer2:find('owner/beta.nvim', 1, true), footer2)
+    w:close()
+    local ok, acs = pcall(vim.api.nvim_get_autocmds, { event = 'ColorScheme', group = 'AtelierHighlights' })
+    assert(not ok or #acs == 0, 'AtelierHighlights autocmd should be removed after close')
+  end)
+
 vim.fn.delete(data_dir, 'rf')
 print(('atelier ui: %d tests passed'):format(passed))

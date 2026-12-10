@@ -14,7 +14,10 @@ function M.restore(state, snapshot)
     Manager.activate(state, previous)
     return Loader.load(previous.spec, theme, nil, snapshot.background)
   end
-  vim.o.background = snapshot.background
+  if snapshot.background and vim.o.background ~= snapshot.background then
+    vim.g.colors_name = nil
+    vim.o.background = snapshot.background
+  end
   return pcall(vim.cmd.colorscheme, theme)
 end
 
@@ -31,12 +34,13 @@ function M.load(state, spec_name, theme, options)
     desktop_background = state.desktop and state.desktop.background or nil,
   })
   if not target then return false, bg end
-  local active, activation_err = Manager.activate(state, rt)
+  local active, activation_err, added = Manager.activate(state, rt)
   if not active then return false, activation_err end
   local snapshot = { theme = vim.g.colors_name, background = vim.o.background }
   local hook = options.hooks ~= false and state.config.on_load or nil
   local ok, err = Loader.load(rt.spec, target, hook, bg)
   if not ok then
+    if added then Manager.deactivate(state, rt) end
     M.restore(state, snapshot)
     return false, err
   end

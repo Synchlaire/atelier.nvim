@@ -64,15 +64,17 @@ function M.background_of(spec, variant)
   return nil
 end
 
+local strwidth = vim.api.nvim_strwidth
+
 local function pad_to_width(s, w)
-  local dw = vim.fn.strdisplaywidth(s)
+  local dw = strwidth(s)
   if dw >= w then return s end
   return s .. string.rep(' ', w - dw)
 end
 
 local function truncate_cells(s, max_cells)
   if max_cells <= 0 then return '' end
-  if vim.fn.strdisplaywidth(s) <= max_cells then return s end
+  if strwidth(s) <= max_cells then return s end
   if max_cells <= 1 then return vim.fn.strcharpart(s, 0, max_cells) end
   return vim.fn.strcharpart(s, 0, max_cells - 1) .. '…'
 end
@@ -84,6 +86,104 @@ local function short_source(spec)
     or source:match('github%.com[/:]([^/]+/[^/]+)%.git$')
     or source
   return (short:gsub('%.git$', ''))
+end
+
+---Render only the single contextual footer line and its relative highlights.
+---Used both by M.render() and by Window:refresh_info() on CursorMoved.
+---@param state atelier.State
+---@param width integer
+---@param hovered atelier.PickerRow|nil
+---@return string line, { col_start: integer, col_end: integer, group: string }[] highlights
+function M.render_footer(state, width, hovered)
+  local icons = Icons.active
+  local ascii = icons == Icons.ascii
+  width = width or 68
+
+  local left_text, left_group = '', 'AtelierSubtle'
+  local right_text, keycaps
+  if state.ui.mode == 'filter' then
+    left_text = 'filter'
+    right_text = ascii and 'CR keep  Esc clear' or '↵ keep  Esc clear'
+    keycaps = ascii and { 'CR', 'Esc' } or { '↵', 'Esc' }
+  elseif state.ui.message then
+    left_text = state.ui.message
+    left_group = 'AtelierTheme'
+    right_text = '? help'
+    keycaps = { '?' }
+  elseif state.ui.previewed then
+    local active = state.ui.previewed
+    left_text = ('preview %s %s'):format(icons.sep, active.theme)
+    if active.mode then
+      left_text = left_text .. ' ' .. icons.sep .. ' ' .. active.mode
+    end
+    left_group = 'AtelierPreview'
+    right_text = ascii and 'CR apply  Esc cancel' or '↵ apply  Esc cancel'
+    keycaps = ascii and { 'CR', 'Esc' } or { '↵', 'Esc' }
+  else
+    if hovered and hovered.rt then
+      left_text = short_source(hovered.rt.spec)
+    end
+    right_text = ascii and 'Spc prev  CR apply  /  ?' or '␣ prev  ↵ apply  /  ?'
+    keycaps = ascii and { 'Spc', 'CR', '/', '?' } or { '␣', '↵', '/', '?' }
+  end
+
+  local inner_w = math.max(1, width - 4)
+  local rw = strwidth(right_text)
+  local lw = strwidth(left_text)
+
+  local footer_line
+  local left_end_col = 2
+  local right_start_col = nil
+
+  if state.ui.message then
+    -- Feedback messages have priority over trailing hints.
+    if lw + 2 + rw <= inner_w then
+      local gap = inner_w - lw - rw
+      footer_line = '  ' .. left_text .. string.rep(' ', gap) .. right_text .. '  '
+      left_end_col = 2 + #left_text
+      right_start_col = 2 + #left_text + gap
+    else
+      local clipped = truncate_cells(left_text, inner_w)
+      footer_line = '  ' .. clipped .. '  '
+      left_end_col = 2 + #clipped
+    end
+  elseif rw <= inner_w then
+    local max_left = inner_w - rw - 2
+    if max_left >= 6 and lw > 0 then
+      local clipped = truncate_cells(left_text, max_left)
+      local gap = inner_w - strwidth(clipped) - rw
+      footer_line = '  ' .. clipped .. string.rep(' ', gap) .. right_text .. '  '
+      left_end_col = 2 + #clipped
+      right_start_col = 2 + #clipped + gap
+    else
+      local gap = inner_w - rw
+      footer_line = '  ' .. string.rep(' ', gap) .. right_text .. '  '
+      right_start_col = 2 + gap
+    end
+  else
+    local clipped = truncate_cells(right_text, inner_w)
+    footer_line = '  ' .. clipped .. '  '
+    right_start_col = 2
+  end
+
+  local hls = {
+    { col_start = 0, col_end = -1, group = 'AtelierSubtle' },
+  }
+  if left_end_col > 2 and left_group ~= 'AtelierSubtle' then
+    hls[#hls + 1] = { col_start = 2, col_end = left_end_col, group = left_group }
+  end
+  if right_start_col and keycaps then
+    local cursor_col = right_start_col
+    for _, cap in ipairs(keycaps) do
+      local pos = footer_line:find(cap, cursor_col + 1, true)
+      if pos then
+        hls[#hls + 1] = { col_start = pos - 1, col_end = pos - 1 + #cap, group = 'AtelierKey' }
+        cursor_col = pos - 1 + #cap
+      end
+    end
+  end
+
+  return footer_line, hls
 end
 
 ---@param state atelier.State
@@ -102,7 +202,7 @@ function M.render(state, width, height, hovered, opts)
   local filter = state.ui.filter
   width = width or 68
   height = height or 26
-  local dw = vim.fn.strdisplaywidth
+  local dw = strwidth
 
   local function push(line, row)
     lines[#lines + 1] = line
@@ -325,88 +425,11 @@ function M.render(state, width, height, hovered, opts)
   push(rule_line(), { kind = 'rule' })
   hl('AtelierDivider', #lines, 2, -1)
 
-  local left_text, left_group = '', 'AtelierSubtle'
-  local right_text, keycaps
-  if state.ui.mode == 'filter' then
-    left_text = 'filter'
-    right_text = ascii and 'CR keep  Esc clear' or '↵ keep  Esc clear'
-    keycaps = ascii and { 'CR', 'Esc' } or { '↵', 'Esc' }
-  elseif state.ui.message then
-    left_text = state.ui.message
-    left_group = 'AtelierTheme'
-    right_text = '? help'
-    keycaps = { '?' }
-  elseif state.ui.previewed then
-    local active = state.ui.previewed
-    left_text = ('preview %s %s'):format(icons.sep, active.theme)
-    if active.mode then
-      left_text = left_text .. ' ' .. icons.sep .. ' ' .. active.mode
-    end
-    left_group = 'AtelierPreview'
-    right_text = ascii and 'CR apply  Esc cancel' or '↵ apply  Esc cancel'
-    keycaps = ascii and { 'CR', 'Esc' } or { '↵', 'Esc' }
-  else
-    if hovered and hovered.rt then
-      left_text = short_source(hovered.rt.spec)
-    end
-    right_text = ascii and 'Spc prev  CR apply  /  ?' or '␣ prev  ↵ apply  /  ?'
-    keycaps = ascii and { 'Spc', 'CR', '/', '?' } or { '␣', '↵', '/', '?' }
-  end
-
-  local inner_w = math.max(1, width - 4)
-  local rw = dw(right_text)
-  local lw = dw(left_text)
-
-  local footer_line
-  local left_end_col = 2
-  local right_start_col = nil
-
-  if state.ui.message then
-    -- Feedback messages have priority over trailing hints.
-    if lw + 2 + rw <= inner_w then
-      local gap = inner_w - lw - rw
-      footer_line = '  ' .. left_text .. string.rep(' ', gap) .. right_text .. '  '
-      left_end_col = 2 + #left_text
-      right_start_col = 2 + #left_text + gap
-    else
-      local clipped = truncate_cells(left_text, inner_w)
-      footer_line = '  ' .. clipped .. '  '
-      left_end_col = 2 + #clipped
-    end
-  elseif rw <= inner_w then
-    local max_left = inner_w - rw - 2
-    if max_left >= 6 and lw > 0 then
-      local clipped = truncate_cells(left_text, max_left)
-      local gap = inner_w - dw(clipped) - rw
-      footer_line = '  ' .. clipped .. string.rep(' ', gap) .. right_text .. '  '
-      left_end_col = 2 + #clipped
-      right_start_col = 2 + #clipped + gap
-    else
-      local gap = inner_w - rw
-      footer_line = '  ' .. string.rep(' ', gap) .. right_text .. '  '
-      right_start_col = 2 + gap
-    end
-  else
-    local clipped = truncate_cells(right_text, inner_w)
-    footer_line = '  ' .. clipped .. '  '
-    right_start_col = 2
-  end
-
+  local footer_line, footer_hls = M.render_footer(state, width, hovered)
   push(footer_line, { kind = 'footer' })
   local footer_idx = #lines
-  hl('AtelierSubtle', footer_idx, 0, -1)
-  if left_end_col > 2 and left_group ~= 'AtelierSubtle' then
-    hl(left_group, footer_idx, 2, left_end_col)
-  end
-  if right_start_col and keycaps then
-    local cursor_col = right_start_col
-    for _, cap in ipairs(keycaps) do
-      local pos = footer_line:find(cap, cursor_col + 1, true)
-      if pos then
-        hl('AtelierKey', footer_idx, pos - 1, pos - 1 + #cap)
-        cursor_col = pos - 1 + #cap
-      end
-    end
+  for _, h in ipairs(footer_hls) do
+    hl(h.group, footer_idx, h.col_start, h.col_end)
   end
 
   return {

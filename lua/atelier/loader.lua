@@ -24,13 +24,51 @@ function M.dir_exists(dir)
   return stat ~= nil and stat.type == 'directory'
 end
 
----Idempotently prepend `dir` to runtimepath without copying the full rtp list.
+local function escape_rtp(dir)
+  return (dir:gsub('([,\\])', '\\%1'))
+end
+
+---Idempotently prepend `dir` to runtimepath without going through vim.opt.
+---Returns true only when `dir` was actually added.
 ---@param dir string|nil
+---@return boolean added
 function M.add_to_rtp(dir)
+  if not dir then return false end
+  local escaped = escape_rtp(dir)
+  local current = vim.o.runtimepath
+  if (',' .. current .. ','):find(',' .. escaped .. ',', 1, true) then
+    return false
+  end
+  vim.o.runtimepath = current == '' and escaped or (escaped .. ',' .. current)
+  return true
+end
+
+---Remove `dir` from runtimepath (used to roll back newly activated failed loads).
+---@param dir string|nil
+function M.remove_from_rtp(dir)
   if not dir then return end
-  local rtp = ',' .. vim.o.runtimepath .. ','
-  if rtp:find(',' .. dir .. ',', 1, true) then return end
-  vim.opt.rtp:prepend(dir)
+  local escaped = escape_rtp(dir)
+  local current = vim.o.runtimepath
+  local target = ',' .. escaped .. ','
+  local padded = ',' .. current .. ','
+  if not padded:find(target, 1, true) then return end
+  local parts = {}
+  local pos = 1
+  local len = #current
+  while pos <= len do
+    local next_comma = current:find(',', pos, true)
+    -- Skip escaped commas (\,).
+    while next_comma and next_comma > 1 and current:sub(next_comma - 1, next_comma - 1) == '\\' do
+      next_comma = current:find(',', next_comma + 1, true)
+    end
+    local entry = next_comma and current:sub(pos, next_comma - 1) or current:sub(pos)
+    if entry ~= escaped then
+      parts[#parts + 1] = entry
+    end
+    if not next_comma then break end
+    pos = next_comma + 1
+  end
+  vim.o.runtimepath = table.concat(parts, ',')
 end
 
 ---@param spec atelier.ThemeSpec
@@ -140,9 +178,12 @@ function M.load(spec, theme, on_load, background)
 
   -- If the user declared a background for this variant, apply it BEFORE
   -- :colorscheme so the colorscheme can react to vim.o.background in its
-  -- own setup. Colorschemes that don't care will just ignore it.
+  -- own setup. Clear colors_name first when background actually changes so
+  -- Neovim's did_set_background does not wastefully re-execute the previous
+  -- colorscheme (or let a fixed old theme clobber vim.o.background).
   local declared = background or M.declared_background(spec, target)
-  if declared then
+  if declared and vim.o.background ~= declared then
+    vim.g.colors_name = nil
     vim.o.background = declared
   end
 

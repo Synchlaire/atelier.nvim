@@ -201,18 +201,21 @@ test('preview mode is reversible and never writes persisted selection', function
   eq(saved(cfg), before)
 end)
 
-test('preview commit shares API persistence and runs on_load only on commit', function(temp)
+test('preview commit shares API persistence, skips reloading colorscheme, and runs on_load only on commit', function(temp)
   local calls = 0
   local cfg = config_for(temp, { mode = 'dark', on_load = function() calls = calls + 1 end })
   require('atelier').setup(cfg)
   assert(require('atelier').load('pair', 'fixture_dark'))
   local state = require('atelier.api')._state()
   local preview = require('atelier.ui.preview').new(state)
+  local execs_before = vim.g.atelier_theme_executions or 0
   assert(preview:set_mode('light'))
   eq(calls, 1)
+  eq(vim.g.atelier_theme_executions, execs_before + 1)
   assert(preview:commit_item({ spec_name = 'pair', theme = 'fixture_dark' }))
   preview:cleanup()
   eq(calls, 2)
+  eq(vim.g.atelier_theme_executions, execs_before + 1)
   eq(state.current, { spec_name = 'pair', choice = 'fixture_dark', theme = 'fixture_light', background = 'light', mode = 'light' })
   eq(state.last_good, state.current)
   assert(state.last_good ~= state.current)
@@ -346,9 +349,11 @@ test('Auto round trip and restart preserve the chosen non-first variant', functi
   assert(vim.wait(1000, function() return vim.g.colors_name == 'fixture_storm' end, 5))
   change('light')
   assert(vim.wait(1000, function() return vim.g.colors_name == 'fixture_light' end, 5))
+  change = nil
   require('atelier').setup(cfg)
   eq(vim.g.colors_name, 'fixture_light') -- cached latest background, before the next async read.
   eq(require('atelier').current().choice, 'fixture_storm')
+  assert(vim.wait(1000, function() return change ~= nil end, 5))
   change('dark')
   assert(vim.wait(1000, function() return vim.g.colors_name == 'fixture_storm' end, 5))
 end)
@@ -548,6 +553,172 @@ test('install and update a local repository without activation', function(temp)
   eq(vim.o.runtimepath, before)
   assert(manager.activate(state, rt))
   assert(vim.tbl_contains(vim.opt.rtp:get(), dest))
+end)
+
+test('Auto startup stays O(1) lazy, defers desktop watcher, and hands off cleanly on hydrate', function(temp)
+  local starts, stops, change = 0, 0, nil
+  local cfg = config_for(temp, {
+    desktop_provider = {
+      start = function(cb)
+        starts = starts + 1
+        change = cb
+        return function() stops = stops + 1 end
+      end,
+    },
+  })
+  for i = 1, 20 do
+    local dir = plugin(vim.fs.joinpath(temp, 'extra-' .. i), { 'extra-' .. i })
+    cfg.themes[#cfg.themes + 1] = { dir, name = 'extra-' .. i }
+  end
+  require('atelier.persist').write(cfg.data_dir, {
+    spec_name = 'pair', choice = 'fixture_dark', theme = 'fixture_dark', background = 'dark', mode = 'auto',
+  })
+  for _, mod in ipairs({
+    'atelier', 'atelier.api', 'atelier.state', 'atelier.events',
+    'atelier.manager', 'atelier.selection', 'atelier.appearance', 'atelier.desktop',
+  }) do
+    package.loaded[mod] = nil
+  end
+  require('atelier').setup(cfg)
+  eq(vim.g.colors_name, 'fixture_dark')
+  eq(starts, 0) -- deferred out of synchronous setup()
+  assert(package.loaded['atelier.state'] == nil, 'state should stay lazy in Auto setup')
+  assert(package.loaded['atelier.appearance'] == nil, 'appearance should stay lazy in Auto setup')
+  assert(package.loaded['atelier.desktop'] == nil, 'desktop should stay lazy during setup')
+
+  assert(vim.wait(1000, function() return change ~= nil end, 5))
+  eq(starts, 1)
+  change('dark') -- matches cached background: no hydration, no reload
+  vim.wait(20, function() return false end)
+  assert(package.loaded['atelier.state'] == nil, 'matching Auto read should not hydrate catalog')
+
+  change('light') -- opposite background: switches in O(1) without hydrating catalog
+  assert(vim.wait(1000, function() return vim.g.colors_name == 'fixture_light' end, 5))
+  assert(package.loaded['atelier.state'] == nil, 'Auto switch should stay O(1) without hydrating catalog')
+  eq(require('atelier').current().theme, 'fixture_light')
+  eq(require('atelier.persist').read(cfg.data_dir).background, 'light')
+
+  -- First API access hydrates cleanly and reuses the single watcher (no second start).
+  eq(#require('atelier').list(), 21)
+  require('atelier.appearance').reconcile(require('atelier.api')._state())
+  eq(starts, 1)
+  change('dark')
+  assert(vim.wait(1000, function() return vim.g.colors_name == 'fixture_dark' end, 5))
+  require('atelier').setup(config_for(temp, { persist = false }))
+  assert(stops >= 1)
+end)
+
+test('background switch avoids double colorscheme reload and fixed old theme clobbering', function(temp)
+  local fixed_dir = vim.fs.joinpath(temp, 'fixed_dark')
+  vim.fn.mkdir(vim.fs.joinpath(fixed_dir, 'colors'), 'p')
+  vim.fn.writefile({
+    'vim.cmd("highlight clear")',
+    'vim.o.background = "dark"',
+    'vim.g.colors_name = "fixed_dark"',
+    'vim.g.atelier_theme_executions = (vim.g.atelier_theme_executions or 0) + 1',
+  }, vim.fs.joinpath(fixed_dir, 'colors', 'fixed_dark.lua'))
+
+  local adapt_dir = vim.fs.joinpath(temp, 'adapt_light')
+  vim.fn.mkdir(vim.fs.joinpath(adapt_dir, 'colors'), 'p')
+  vim.fn.writefile({
+    'vim.cmd("highlight clear")',
+    'vim.g.colors_name = "adapt_light"',
+    'vim.g.atelier_seen_bg = vim.o.background',
+    'vim.g.atelier_theme_executions = (vim.g.atelier_theme_executions or 0) + 1',
+  }, vim.fs.joinpath(adapt_dir, 'colors', 'adapt_light.lua'))
+
+  require('atelier').setup({
+    data_dir = vim.fs.joinpath(temp, 'data'),
+    persist = false,
+    mode = 'dark',
+    themes = {
+      { fixed_dir, name = 'fixed_dark', background = 'dark' },
+      { adapt_dir, name = 'adapt_light', background = 'light' },
+    },
+  })
+  vim.g.atelier_theme_executions = 0
+  assert(require('atelier').load('fixed_dark', 'fixed_dark'))
+  eq(vim.g.atelier_theme_executions, 1)
+  -- Switching directly from a fixed-dark theme to a light theme must execute
+  -- ONLY adapt_light (count = 2, not 3) and pass vim.o.background == 'light'
+  -- without fixed_dark re-running and clobbering it back to 'dark'.
+  assert(require('atelier').load('adapt_light', 'adapt_light'))
+  eq(vim.g.atelier_seen_bg, 'light')
+  eq(vim.g.atelier_theme_executions, 2)
+end)
+
+test('failed load rolls back newly added runtimepath entries', function(temp)
+  local cfg = config_for(temp, { mode = 'dark' })
+  local broken_dir = vim.fs.joinpath(temp, 'broken_provider')
+  vim.fn.mkdir(vim.fs.joinpath(broken_dir, 'colors'), 'p')
+  vim.fn.writefile({ 'error("boom")' }, vim.fs.joinpath(broken_dir, 'colors', 'broken_only.lua'))
+  cfg.themes[#cfg.themes + 1] = { broken_dir, name = 'broken_provider' }
+
+  require('atelier').setup(cfg)
+  assert(require('atelier').load('pair', 'fixture_dark'))
+  eq(require('atelier').load('broken_provider', 'broken_only'), false)
+  assert(not vim.tbl_contains(vim.opt.rtp:get(), broken_dir), 'failed load should remove newly added dir from rtp')
+  eq(require('atelier.api')._state().by_name.broken_provider.activated, false)
+
+  -- Also verify rollback during startup restoration.
+  require('atelier.persist').write(cfg.data_dir, { spec_name = 'broken_provider', theme = 'broken_only', mode = 'dark' })
+  local warned = false
+  vim.notify = function() warned = true end
+  require('atelier').setup(cfg)
+  assert(vim.wait(1000, function() return warned end, 5))
+  assert(not vim.tbl_contains(vim.opt.rtp:get(), broken_dir), 'failed startup restore should roll back rtp')
+end)
+
+test('Snacks picker keeps themes unloaded on hover unless theme_preview is enabled', function(temp)
+  local second = plugin(vim.fs.joinpath(temp, 'second'), { 'second_theme' })
+  local function run_snacks(theme_preview)
+    local cfg = config_for(temp, { mode = 'dark', persist = false, theme_preview = theme_preview })
+    cfg.themes[#cfg.themes + 1] = { second, name = 'second' }
+    require('atelier').setup(cfg)
+    assert(require('atelier').load('pair', 'fixture_dark'))
+    local state = require('atelier.api')._state()
+    require('atelier.manager').refresh_status(state)
+    local preview = require('atelier.ui.preview').new(state)
+    local saved_snacks = package.loaded.snacks
+    package.loaded.snacks = {
+      picker = {
+        pick = function(opts)
+          for _, item in ipairs(opts.items) do
+            if item.spec_name == 'second' then
+              opts.preview({ item = item })
+              break
+            end
+          end
+        end,
+      },
+    }
+    local fake_win = { state = state, close = function() end }
+    local ok, err = pcall(require('atelier.ui.snacks').open, fake_win, preview)
+    package.loaded.snacks = saved_snacks
+    preview:cleanup()
+    assert(ok, err)
+    return vim.tbl_contains(vim.opt.rtp:get(), second)
+  end
+
+  eq(run_snacks(false), false)
+  eq(run_snacks(true), true)
+end)
+
+test('discover avoids global rtp scan for builtins and caches missing dirs until installed', function(temp)
+  local missing_dir = vim.fs.joinpath(temp, 'later')
+  local config = require('atelier.config').normalize({
+    themes = { 'habamax', { missing_dir, name = 'later' } },
+    persist = false,
+  })
+  local state = require('atelier.state').new(config)
+  local manager = require('atelier.manager')
+  manager.refresh_status(state)
+  eq(manager.discover(state, state.by_name.habamax), { 'habamax' })
+  eq(manager.discover(state, state.by_name.later), {})
+  eq(state.by_name.later.themes, {}) -- cached so cursor moves don't re-stat
+  plugin(missing_dir, { 'later_night' })
+  manager.refresh_status(state)
+  eq(manager.discover(state, state.by_name.later), { 'later_night' })
 end)
 
 print(('atelier: %d tests passed'):format(passed))

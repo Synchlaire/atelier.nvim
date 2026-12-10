@@ -71,13 +71,17 @@ local GROUP = 'AtelierHighlights'
 
 function M.setup()
   -- `:colorscheme` runs `hi clear`, which drops every group below, so rebuild
-  -- on ColorScheme. One augroup with clear = true: no duplicate listeners.
+  -- on ColorScheme while the picker is open. One augroup with clear = true.
   vim.api.nvim_create_augroup(GROUP, { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme', {
     group = GROUP,
     callback = function() M.define() end,
   })
   M.define()
+end
+
+function M.teardown()
+  pcall(vim.api.nvim_del_augroup_by_name, GROUP)
 end
 
 function M.define()

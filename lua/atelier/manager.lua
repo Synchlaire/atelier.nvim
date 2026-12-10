@@ -18,8 +18,12 @@ end
 ---@param rt atelier.ThemeRuntime
 function M.refresh_entry(state, rt)
   if rt.status == 'installing' or rt.status == 'updating' then return end
+  local prev = rt.status
   local dir = M.dir_for(state, rt.spec)
   rt.status = (rt.spec.builtin or Loader.dir_exists(dir)) and 'installed' or 'missing'
+  if prev ~= rt.status then
+    rt.themes = nil
+  end
 end
 
 ---Inspection and installation never activate a provider.
@@ -35,15 +39,23 @@ end
 ---providers stay on rtp: removing them would break cached Lua modules.
 ---@param state atelier.State
 ---@param rt atelier.ThemeRuntime
----@return boolean, string?
+---@return boolean ok, string? err, boolean? added
 function M.activate(state, rt)
   M.refresh_entry(state, rt)
   if rt.status ~= 'installed' then
     return false, rt.spec.name .. ' is not installed; run :Atelier install'
   end
-  Loader.add_to_rtp(M.dir_for(state, rt.spec))
+  local added = Loader.add_to_rtp(M.dir_for(state, rt.spec))
   rt.activated = true
-  return true
+  return true, nil, added
+end
+
+---Roll back a provider that was newly added to rtp for a load that failed.
+---@param state atelier.State
+---@param rt atelier.ThemeRuntime
+function M.deactivate(state, rt)
+  Loader.remove_from_rtp(M.dir_for(state, rt.spec))
+  rt.activated = false
 end
 
 ---@param rt atelier.ThemeRuntime
@@ -158,8 +170,8 @@ function M.install_missing(state, on_finished)
   })
 end
 
----Update all installed remote themes by fetch + ff-pull. Local and built-in
----themes are skipped.
+---Update all installed remote themes with a single ff-only pull (no double
+---fetch). Local and built-in themes are skipped.
 ---@param state atelier.State
 ---@param on_finished fun()|nil
 function M.update_all(state, on_finished)
@@ -176,23 +188,16 @@ function M.update_all(state, on_finished)
         key = rt.spec.name,
         run = function(done)
           set_status(rt, 'updating', state)
-          Git.fetch(dir, function(fetch_result)
-            if not fetch_result.ok then
-              local first = (fetch_result.stderr or ''):match('([^\n]+)') or 'fetch failed'
+          Git.pull(dir, function(pull_result)
+            if pull_result.ok then
+              rt.themes = nil
+              set_status(rt, 'installed', state)
+              done(true, pull_result)
+            else
+              local first = (pull_result.stderr or ''):match('([^\n]+)') or 'pull failed'
               set_status(rt, 'failed', state, first)
-              return done(false, fetch_result)
+              done(false, pull_result)
             end
-            Git.pull(dir, function(pull_result)
-              if pull_result.ok then
-                rt.themes = nil
-                set_status(rt, 'installed', state)
-                done(true, pull_result)
-              else
-                local first = (pull_result.stderr or ''):match('([^\n]+)') or 'pull failed'
-                set_status(rt, 'failed', state, first)
-                done(false, pull_result)
-              end
-            end)
           end)
         end,
       }
@@ -223,8 +228,17 @@ end
 ---@param rt atelier.ThemeRuntime
 function M.discover(state, rt)
   if rt.themes then return rt.themes end
+  if rt.spec.builtin then
+    local base = #rt.spec.only > 0 and rt.spec.only or { rt.spec.name }
+    rt.themes = Loader.filter(base, rt.spec)
+    return rt.themes
+  end
+  if rt.status == 'missing' then
+    rt.themes = {}
+    return rt.themes
+  end
   local dir = M.dir_for(state, rt.spec)
-  if dir and not Loader.dir_exists(dir) then return {} end
+  -- fs_scandir handles missing directories cleanly without an extra fs_stat.
   rt.themes = Loader.filter(Loader.discover_themes(dir), rt.spec)
   return rt.themes
 end
